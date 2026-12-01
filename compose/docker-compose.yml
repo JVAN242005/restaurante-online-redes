@@ -1,0 +1,77 @@
+version: '3.9'
+
+services:
+
+  frontend:
+    image: nginx:latest
+    container_name: frontend
+    networks:
+      frontend_net:
+        ipv4_address: 192.168.10.2
+
+  backend:
+    image: ubuntu:22.04
+    container_name: backend
+    command: sleep infinity
+    networks:
+      backend_net:
+        ipv4_address: 192.168.10.66
+
+  mysql:
+    image: mysql:8
+    container_name: mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+    networks:
+      db_net:
+        ipv4_address: 192.168.10.98
+
+  dns:
+    image: jpillora/dnsmasq
+    container_name: dns
+    ports:
+      - "53:53/udp"
+    volumes:
+      - ../docker/dns/dnsmasq.conf:/etc/dnsmasq.conf
+    networks:
+      - frontend_net
+
+  bastion:
+    image: ubuntu:22.04
+    container_name: bastion
+    command: sleep infinity
+    networks:
+      admin_net:
+        ipv4_address: 192.168.50.2
+      frontend_net:
+        ipv4_address: 192.168.10.3
+      backend_net:
+        ipv4_address: 192.168.10.67
+      db_net:
+        ipv4_address: 192.168.10.99
+
+networks:
+
+  frontend_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 192.168.10.0/26
+
+  backend_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 192.168.10.64/27
+
+  db_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 192.168.10.96/28
+
+  admin_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 192.168.50.0/24
