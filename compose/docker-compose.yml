@@ -1,13 +1,11 @@
-version: '3.9'
 
 services:
-
   frontend:
     image: nginx:latest
     container_name: frontend
     networks:
       frontend_net:
-        ipv4_address: 192.168.10.2
+        ipv4_address: 192.168.10.10
 
   backend:
     image: ubuntu:22.04
@@ -37,9 +35,11 @@ services:
       - frontend_net
 
   bastion:
-    image: ubuntu:22.04
+    build:
+      context: ../docker/bastion
     container_name: bastion
-    command: sleep infinity
+    ports:
+      - "2222:22"
     networks:
       admin_net:
         ipv4_address: 192.168.50.2
@@ -51,7 +51,6 @@ services:
         ipv4_address: 192.168.10.99
 
 networks:
-
   frontend_net:
     driver: bridge
     ipam:
