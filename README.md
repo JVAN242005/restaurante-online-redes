@@ -85,9 +85,24 @@ docs/
 
 Documentos disponibles:
 
-- avance2.md
-- infraestructura.md
-- despliegue.md
+- Avance N.º 1: `docs/Avance N1 - Proyecto Final (2).pdf`
+- Avance N.º 2: `docs/Avance 2 – Proyecto Final.pdf`
+- Infraestructura: `docs/infraestructura.md`
+- Guía de despliegue: `docs/despliegue.md`
+- Guía interna del equipo: `docs/guia-equipo.md`
+
+## Despliegue rápido
+
+Requisitos: Git y Docker Desktop en ejecución. Desde PowerShell:
+
+```powershell
+git clone https://github.com/JVAN242005/restaurante-online-redes.git
+cd restaurante-online-redes
+docker compose -f compose\docker-compose.yml up -d --build
+docker compose -f compose\docker-compose.yml ps
+```
+
+Para comprobar DNS y HTTP, y para detener el stack, sigue la [guía de despliegue](docs/despliegue.md).
 
 ---
 
