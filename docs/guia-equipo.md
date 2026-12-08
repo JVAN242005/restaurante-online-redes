@@ -122,21 +122,28 @@ Permite conectar contenedores entre sí de forma similar a como se conectan equi
 
 ## Frontend
 
-Contenedor: nginx
+Servicio: Nginx con dos réplicas sin IP fija en `frontend_net`.
 
-IP: 192.168.10.2
+Función: servir la interfaz que integrará el compañero. Por ahora muestra la
+página predeterminada de Nginx.
 
-Función: Representar la capa de presentación de la aplicación.
+## Balanceador
+
+Servicio: Nginx con una IP en `frontend_net` y otra en `backend_net`.
+
+Función: publicar el puerto local 8080, dirigir `/` al frontend y `/api/` a
+FastAPI. Usa el DNS de Docker para descubrir las réplicas.
 
 ---
 
 ## Backend
 
-Contenedor: ubuntu:22.04
+Servicio: FastAPI sobre Python 3.11, dos réplicas sin IP fija en
+`backend_net` y `db_net`.
 
-IP: 192.168.10.66
-
-Función: Representar la capa lógica de la aplicación.
+Función: API para autenticación, menú y pedidos. El menú usa Redis como caché
+de 60 segundos; si Redis no responde, la API consulta MySQL. Swagger se abre
+por el balanceador en `http://127.0.0.1:8080/docs`.
 
 ---
 
@@ -146,7 +153,20 @@ Contenedor: mysql:8
 
 IP: 192.168.10.98
 
-Función: Representar el almacenamiento de información.
+Base: `restaurante`
+
+Esquema inicial: `db/001_init.sql`
+
+Tablas: `categorias`, `platos`, `usuarios`, `pedidos` y `detalle_pedido`.
+
+El esquema incluye cinco platos de ejemplo. Las cuentas guardan contraseñas cifradas con hash y roles `user` o `admin`; cada pedido nuevo se vincula a su cuenta. La API se conecta a MySQL por la red interna `db_net` usando el usuario
+limitado `restaurante_app`; el puerto del host está enlazado solo a
+`127.0.0.1` para Workbench.
+
+## Redis
+
+Servicio único en `backend_net`, sin puerto publicado. Guarda el menú
+temporalmente; no es la fuente permanente de datos.
 
 ---
 
@@ -190,17 +210,14 @@ Esto facilita la comunicación entre los servicios y simula el funcionamiento de
 
 ## Registros configurados
 
-frontend.restaurante.local
+frontend.restaurante.local → balanceador `192.168.10.2`
 
-→ 192.168.10.2
+backend.restaurante.local → balanceador `192.168.10.66`
 
-backend.restaurante.local
+db.restaurante.local → MySQL `192.168.10.98`
 
-→ 192.168.10.66
-
-db.restaurante.local
-
-→ 192.168.10.98
+Los contenedores también se descubren por los nombres de servicio de Docker
+Compose (`frontend`, `backend`, `mysql`, `redis`).
 
 ---
 
@@ -261,6 +278,9 @@ a Internet.
 
 Se creó un contenedor bastión conectado simultáneamente a múltiples redes:
 
+El servicio SSH desactiva el inicio de sesión por contraseña y permite
+autenticarse mediante las llaves públicas autorizadas.
+
 admin\_net
 
 frontend\_net
@@ -316,7 +336,7 @@ y respuestas:
 
 HTTP 200 OK
 
-entre el bastión y el frontend.
+entre el bastión y el balanceador.
 
 Esto demuestra que los servicios pueden comunicarse correctamente.
 
@@ -332,11 +352,17 @@ Esto demuestra que los servicios pueden comunicarse correctamente.
 
  Docker Networks
 
- Frontend
+ Contenedor Frontend Nginx (interfaz pendiente)
 
- Backend
+ API backend con FastAPI
 
  MySQL
+
+ Esquema, menú, cuentas de prueba y pedidos en MySQL
+
+ Registro/login, roles y permisos de usuario/admin
+
+ Pruebas de integración de pedidos y permisos
 
  DNS interno
 
@@ -346,17 +372,22 @@ Esto demuestra que los servicios pueden comunicarse correctamente.
 
  Monitoreo con tcpdump
 
+ Balanceador con dos réplicas frontend y dos réplicas API
+
+ Redis como caché temporal del menú
+
+ Credenciales de MySQL y JWT montadas desde secretos locales
+
 ---
 
 # Próximos Pasos
 
 Proyecto Final:
 
-- Docker Compose
-- Orquestación completa
-- Réplicas del Frontend
-- Réplicas del Backend
-- Balanceo de carga
+- Crear la interfaz del restaurante y conectarla a la API.
+- Completar la aplicación de pedidos, cocina y entrega.
+- Capturar evidencia de réplicas, balanceo, DNS, SSH y tcpdump para la presentación.
+- Verificar que la documentación de direccionamiento coincida con el diseño aprobado del Avance 1.
 - Manual de despliegue
 - Documentación final
 - Presentación

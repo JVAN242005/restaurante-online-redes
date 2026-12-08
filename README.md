@@ -16,7 +16,7 @@ El proyecto consiste en el diseño e implementación de la infraestructura de re
 
 ---
 
-##  Objetivo
+## Objetivo
 
 Diseñar, implementar y administrar una infraestructura de red basada en Docker para una aplicación distribuida, aplicando segmentación mediante subredes, DNS interno, acceso seguro por SSH, servidor bastión, monitoreo y orquestación de servicios.
 
@@ -35,12 +35,14 @@ La infraestructura se encuentra segmentada en múltiples redes Docker:
 
 Servicios implementados:
 
-- Frontend (Nginx)
-- Backend (Ubuntu)
-- Base de Datos (MySQL 8)
-- DNS Interno (dnsmasq)
-- Servidor Bastión
-- Monitoreo de Red (tcpdump)
+- Frontend: Nginx (la interfaz del restaurante está pendiente).
+- Balanceador: Nginx distribuye tráfico entre las réplicas web y API.
+- Backend: dos réplicas de FastAPI con autenticación y gestión de pedidos.
+- Base de datos: MySQL 8 con menú, usuarios y pedidos.
+- Caché: Redis para el menú.
+- DNS interno: dnsmasq.
+- Administración: servidor bastión con SSH por llaves.
+- Observación de red: tcpdump.
 
 ---
 
@@ -55,41 +57,22 @@ La infraestructura implementa:
 
 ---
 
-## Estado del Proyecto
-
-### Avance 1
-
-- Diseño de red en Cisco Packet Tracer.
-- Segmentación mediante VLSM.
-- Definición de servicios y puertos.
-- Diseño lógico de la infraestructura.
-
-### Avance 2
-
-- LAN Docker implementada.
-- Redes Docker segmentadas.
-- DNS interno funcionando.
-- SSH mediante llaves.
-- Servidor bastión multi-homed.
-- Monitoreo con tcpdump.
-
----
-
-## Documentación
-
-La documentación detallada se encuentra en la carpeta:
+## Estructura del repositorio
 
 ```text
-docs/
+backend/       API FastAPI, módulos y pruebas
+compose/       Orquestación local de contenedores
+db/            Esquema, migración y cuentas de demostración
+docker/        Configuración de DNS y bastión
+docs/          Guías técnicas y entregables
+packet-tracer/ Archivo de diseño de red
 ```
 
-Documentos disponibles:
+Consulta [`docs/README.md`](docs/README.md) para el índice de documentación.
 
-- Avance N.º 1: `docs/Avance N1 - Proyecto Final (2).pdf`
-- Avance N.º 2: `docs/Avance 2 – Proyecto Final.pdf`
-- Infraestructura: `docs/infraestructura.md`
-- Guía de despliegue: `docs/despliegue.md`
-- Guía interna del equipo: `docs/guia-equipo.md`
+## Estado del proyecto
+
+La infraestructura incluye redes segmentadas, DNS, bastión, balanceador, dos réplicas web y API, MySQL, Redis y captura de tráfico con tcpdump. La interfaz visual del restaurante aún está pendiente y será integrada por otro compañero.
 
 ## Despliegue rápido
 
@@ -98,9 +81,21 @@ Requisitos: Git y Docker Desktop en ejecución. Desde PowerShell:
 ```powershell
 git clone https://github.com/JVAN242005/restaurante-online-redes.git
 cd restaurante-online-redes
-docker compose -f compose\docker-compose.yml up -d --build
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Initialize-Secrets.ps1
+docker compose -f compose\docker-compose.yml up -d --build --scale frontend=2 --scale backend=2
 docker compose -f compose\docker-compose.yml ps
 ```
+
+En una instalación nueva, MySQL crea la base `restaurante`, las tablas y el menú desde `db/001_init.sql`, y carga las cuentas de prueba desde `db/003_demo_accounts.sql`. Si ya tienes una base creada con la configuración anterior, antes de levantar el nuevo stack ejecuta `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Migrate-ExistingDatabase.ps1`; la migración conserva los datos y pide la contraseña root actual. El cambio de política solo aplica a ese proceso de PowerShell. La aplicación queda disponible en `http://127.0.0.1:8080` y Swagger en `http://127.0.0.1:8080/docs`. Para conectarte visualmente a la base desde MySQL Workbench, sigue la sección [Conectar MySQL Workbench](docs/despliegue.md#conectar-mysql-workbench).
+
+La API permite registrar clientes, iniciar sesión y crear pedidos con varios platos. Las operaciones de gestión de pedidos requieren una cuenta administradora; consulta la [guía de la API](docs/api.md) y la [guía de despliegue](docs/despliegue.md) para probarla.
+
+### Cuentas de prueba locales
+
+- Admin: `admin@restaurante.local` / `admin123!`
+- Cliente: `cliente@restaurante.local` / `Cliente1234!`
+
+Son cuentas públicas solo para pruebas locales del equipo; no las uses en producción.
 
 Para comprobar DNS y HTTP, y para detener el stack, sigue la [guía de despliegue](docs/despliegue.md).
 
@@ -111,9 +106,12 @@ Para comprobar DNS y HTTP, y para detener el stack, sigue la [guía de despliegu
 - Docker
 - Docker Networks
 - Docker Compose
+- FastAPI (Python)
 - dnsmasq
 - OpenSSH
 - MySQL 8
+- Redis
+- Nginx
 - tcpdump
 - Cisco Packet Tracer
 
@@ -121,11 +119,9 @@ Para comprobar DNS y HTTP, y para detener el stack, sigue la [guía de despliegu
 
 ## Próximos Pasos
 
-- Implementación de Docker Compose.
-- Escalamiento de servicios frontend y backend.
-- Balanceo de carga.
-- Orquestación final del stack.
-- Preparación del Proyecto Final.
+- Integración de la interfaz visual del restaurante.
+- Capturas de evidencia para la presentación final.
+- Despliegue y documentación final.
 
 ---
 

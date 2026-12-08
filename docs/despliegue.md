@@ -2,14 +2,14 @@
 
 Esta guía levanta la infraestructura Docker del proyecto desde Windows PowerShell. Los comandos deben ejecutarse desde la carpeta raíz del repositorio. En Linux, usa `/` en las rutas en lugar de `\`.
 
-> Este stack demuestra la infraestructura de red. El frontend usa la página predeterminada de Nginx y el contenedor backend permanece activo sin ejecutar una API.
+> El backend ejecuta FastAPI y se conecta a MySQL. El frontend Nginx todavía muestra su página predeterminada; la interfaz visual del restaurante aún está pendiente.
 
 ## Requisitos
 
 - Git.
 - Docker Desktop instalado y en ejecución, con contenedores Linux habilitados.
 - En Windows, WSL 2 habilitado.
-- Puertos UDP 53 y TCP 2222 disponibles en el host.
+- Puertos locales UDP/TCP 53, TCP 2222, TCP 3306 y TCP 8080 disponibles.
 - La red Docker `192.168.10.0/26` no debe entrar en conflicto con otra red Docker existente.
 
 ## Clonar el repositorio
@@ -21,12 +21,31 @@ git clone https://github.com/JVAN242005/restaurante-online-redes.git
 cd restaurante-online-redes
 ```
 
+## Preparar secretos locales
+
+Desde PowerShell, crea los secretos ignorados por Git:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Initialize-Secrets.ps1
+```
+
+Si ya tenías una base MySQL del stack anterior, antes de recrear los servicios
+actualiza las credenciales de forma no destructiva:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Migrate-ExistingDatabase.ps1
+```
+
+El script solicita la contraseña root actual, crea el usuario limitado
+`restaurante_app`, rota la contraseña root y conserva las tablas y pedidos
+existentes. En una instalación nueva no hace falta ejecutar esta migración.
+
 ## Levantar los servicios
 
 El archivo Compose está en `compose/`, así que hay que indicar su ruta al ejecutar Compose desde la raíz:
 
 ```powershell
-docker compose -f compose\docker-compose.yml up -d --build
+docker compose -f compose\docker-compose.yml up -d --build --scale frontend=2 --scale backend=2
 ```
 
 Revisar el estado y los logs:
@@ -36,19 +55,29 @@ docker compose -f compose\docker-compose.yml ps
 docker compose -f compose\docker-compose.yml logs --tail=50
 ```
 
-Los servicios deben aparecer como `Up`. Si alguno no inicia, revisa sus logs antes de continuar.
+Debe haber dos contenedores `frontend` y dos `backend`, todos saludables. Si
+alguno no inicia, revisa sus logs antes de continuar.
 
 ## Direccionamiento configurado
 
 | Servicio | Dirección |
 |---|---|
-| Frontend (Nginx) | `192.168.10.2` |
+| Balanceador, red frontend | `192.168.10.2` |
 | Bastión, interfaz frontend | `192.168.10.3` |
 | DNS | `192.168.10.4` |
-| Backend | `192.168.10.66` |
+| Redis | `192.168.10.68` |
+| Balanceador, red backend | `192.168.10.66` |
+| DNS, red backend | `192.168.10.69` |
 | MySQL | `192.168.10.98` |
+| Bastión, red backend | `192.168.10.67` |
+| Bastión, red de datos | `192.168.10.99` |
+| DNS, red de datos | `192.168.10.100` |
 
-El puerto 80 del frontend no está publicado en el host; la prueba HTTP se hace desde el bastión. El DNS publica UDP/53 y el bastión publica SSH en el puerto TCP/2222.
+El balanceador está disponible en `http://127.0.0.1:8080`: envía `/` a las
+réplicas frontend y `/api/`, `/health` y `/docs` a las réplicas API. El DNS
+publica UDP/TCP 53 en localhost, el bastión publica SSH en TCP/2222 y MySQL
+queda disponible solo en `127.0.0.1:3306` para herramientas locales. La API
+no publica un puerto directo al host.
 
 ## Verificar DNS y servicios
 
@@ -60,23 +89,185 @@ nslookup backend.restaurante.local 127.0.0.1
 nslookup db.restaurante.local 127.0.0.1
 ```
 
-Las respuestas esperadas son `192.168.10.2`, `192.168.10.66` y `192.168.10.98`, respectivamente.
+Las respuestas esperadas son `192.168.10.2`, `192.168.10.66` y
+`192.168.10.98`, respectivamente.
 
 Probar Nginx desde el bastión:
 
 ```powershell
-docker exec bastion curl -I --max-time 5 http://192.168.10.2
+docker compose -f compose\docker-compose.yml exec -T bastion curl -sS --max-time 5 http://192.168.10.2/health
 ```
 
-Debe responder con `HTTP/1.1 200 OK`.
+Debe responder con el estado `ok`.
 
 Comprobar que MySQL responde:
 
 ```powershell
-docker exec mysql mysqladmin ping -uroot -proot
+docker compose -f compose\docker-compose.yml exec -T mysql mysqladmin ping --silent
 ```
 
-La respuesta esperada es `mysqld is alive`. La contraseña `root` está definida para esta demostración local; no es apropiada para producción.
+La respuesta esperada indica que MySQL responde. Las credenciales de MySQL
+están en archivos locales bajo `secrets/`, no en Compose.
+
+## Conectar MySQL Workbench
+
+MySQL publica el puerto `3306` solo en la computadora donde corre Docker. Abre
+MySQL Workbench en esa misma computadora y crea una conexión con estos datos:
+
+| Campo | Valor |
+|---|---|
+| Connection Name | `Restaurante local Docker` |
+| Connection Method | `Standard TCP/IP` |
+| Hostname | `127.0.0.1` |
+| Port | `3306` |
+| Username | `restaurante_app` |
+| Default Schema | `restaurante` |
+
+En **Password**, pulsa **Store in Vault...** y copia el contenido local de
+`secrets\db_password.txt`. Luego pulsa **Test Connection** y, si conecta,
+guarda la conexión. No uses la cuenta `root` para revisar los datos ni
+compartas o captures la contraseña.
+
+Al abrir la conexión, en el panel **Schemas**, pulsa **Refresh** y expande
+`restaurante` → **Tables**. Puedes abrir `pedidos` y `detalle_pedido` con
+**Select Rows - Limit 1000** para ver visualmente los pedidos y sus productos.
+También puedes usar estas consultas en una pestaña SQL:
+
+```sql
+SELECT id, cliente_nombre, cliente_telefono, tipo_pedido, total, estado, creado_en
+FROM pedidos
+ORDER BY id DESC;
+
+SELECT pedido_id, nombre_plato, precio_unitario, cantidad, subtotal
+FROM detalle_pedido
+ORDER BY pedido_id DESC, id;
+```
+
+La conexión es local: `127.0.0.1` no permite conectarse a MySQL desde otra
+computadora de la red. Si Workbench no conecta, confirma primero que el
+servicio `mysql` esté saludable con `docker compose -f compose\docker-compose.yml ps`.
+
+## Probar la API
+
+Con el stack iniciado, abre `http://127.0.0.1:8080/docs` para probar los
+endpoints desde Swagger a través del balanceador. El futuro frontend puede
+consumir rutas relativas como `/api/platos` desde ese mismo origen.
+
+Para comprobar qué réplica respondió:
+
+```powershell
+curl.exe -I http://127.0.0.1:8080/
+curl.exe -I http://127.0.0.1:8080/health
+```
+
+La respuesta muestra `X-Served-By`; el primer endpoint identifica una réplica
+frontend y el segundo una réplica API. Repite las peticiones para observar el
+balanceo.
+
+- `GET /health`: comprueba que la API puede conectarse a MySQL.
+- `GET /api/platos`: consulta el menú disponible.
+- `POST /api/auth/register`: registra una cuenta de cliente. El registro público siempre asigna el rol `user`.
+- `POST /api/auth/token`: inicia sesión con el correo en el campo `username` y la contraseña.
+- `GET /api/auth/me`: muestra la cuenta autenticada.
+- `PATCH /api/auth/me`: actualiza el teléfono guardado en la cuenta.
+- `POST /api/pedidos`: un usuario autenticado crea un pedido con varios platos. El servidor obtiene los precios del menú y calcula el total; no confía en precios enviados por el cliente.
+- `GET /api/pedidos/mis-pedidos`: consulta los pedidos de la cuenta autenticada.
+- `/api/admin/pedidos`: crear, listar, editar y eliminar pedidos; todas estas operaciones requieren rol `admin`.
+
+Ejemplo de registro (`POST /api/auth/register`):
+
+```json
+{
+  "nombre": "Cliente de prueba",
+  "email": "cliente@example.com",
+  "telefono": "6000-0000",
+  "password": "una-clave-de-12-caracteres"
+}
+```
+
+El teléfono debe tener exactamente el formato `0000-0000` (cuatro dígitos, guion y cuatro dígitos), por ejemplo `6123-4567`.
+
+Inicia sesión con `POST /api/auth/token`. En Swagger, pulsa **Authorize** y escribe el correo en `username` y la contraseña. Luego podrás crear un pedido de cliente:
+
+```json
+{
+  "tipo_pedido": "delivery",
+  "direccion_entrega": "Calle de ejemplo",
+  "items": [
+    { "plato_id": 1, "cantidad": 2 },
+    { "plato_id": 4, "cantidad": 1 }
+  ]
+}
+```
+
+Para recoger en el local, usa `"tipo_pedido": "pickup"` y puedes omitir `direccion_entrega`. Los pedidos creados se guardan en la base persistente `mysql_data`.
+
+### Administradores
+
+El registro público **nunca** crea administradores. Para las pruebas del equipo, el primer inicio carga estas dos cuentas desde `db/003_demo_accounts.sql`:
+
+| Rol | Correo (username) | Contraseña |
+|---|---|---|
+| Administrador | `admin@restaurante.local` | `admin123!` |
+| Cliente | `cliente@restaurante.local` | `Cliente1234!` |
+
+En Swagger, usa **Authorize** e introduce el correo y la contraseña de la cuenta. El usuario cliente puede crear y consultar sus pedidos; el administrador puede probar crear, listar, editar y eliminar pedidos desde `/api/admin/pedidos`. Los clientes también pueden registrarse con su propia contraseña en `POST /api/auth/register`; se guarda un hash Argon2 y nunca se les asigna el rol admin.
+
+Estas son cuentas de aplicación para pruebas locales. Si necesitas otro
+administrador, créalo con
+`docker compose -f compose\docker-compose.yml exec --index 1 backend python -m app.create_admin`;
+la utilidad también solicita su teléfono.
+
+La referencia completa de endpoints, el modelo de datos y el flujo recomendado de pruebas está en [`docs/api.md`](api.md).
+
+### Ejecutar las pruebas automatizadas
+
+Con los servicios `backend` y `mysql` en ejecución:
+
+```powershell
+docker compose -f compose\docker-compose.yml exec --index 1 backend python -m unittest discover -s tests -v
+```
+
+La prueba crea cuentas y pedidos temporales con nombres únicos, verifica
+roles, pedido con varios productos, uso de Redis y gestión administrativa, y
+elimina únicamente esos datos de prueba al terminar. No borra los pedidos ni
+las cuentas existentes.
+
+### Actualizar una base de datos que ya existía
+
+Las bases nuevas reciben usuarios con teléfono desde `db/001_init.sql`; Compose también carga las cuentas de prueba desde `db/003_demo_accounts.sql`.
+
+- Si tu base todavía no tenía autenticación, ejecuta `db/002_auth.sql` una sola vez y luego `db/003_demo_accounts.sql`.
+- Si ya tenía la tabla `usuarios` pero no la columna `telefono`, ejecuta `db/004_user_phone.sql` una sola vez. La migración conserva los datos, asigna teléfonos de demostración a las cuentas demo y deja el teléfono vacío para las demás cuentas antiguas; estas personas podrán actualizarlo con `PATCH /api/auth/me` antes de crear pedidos.
+- Después de crear la columna `telefono` (o si ya existía), ejecuta `db/005_phone_format.sql` una sola vez. Normaliza los teléfonos de las cuentas cuando contienen ocho dígitos y añade su restricción de formato.
+- Ejecuta `db/006_order_phone_format.sql` una sola vez para normalizar y restringir los teléfonos guardados en pedidos. Antes, corrige manualmente cualquier pedido cuyo número no tenga ocho dígitos; la migración no inventa dígitos.
+- `db/007_app_user_permissions.sql` se ejecuta automáticamente al crear una base vacía. En una base existente, `scripts/Migrate-ExistingDatabase.ps1` configura el usuario `restaurante_app` con permisos de lectura y escritura limitados.
+
+No ejecutes `002_auth.sql` si la tabla `usuarios` o la columna `usuario_id` ya existen. No ejecutes `004_user_phone.sql` si `telefono` ya está en `usuarios`. No repitas `005` ni `006` después de que terminen correctamente.
+
+`JWT_SECRET_FILE` monta la clave JWT desde `secrets/jwt_secret.txt`. Debe ser
+el mismo secreto en todas las réplicas para que sus tokens sean válidos en
+cualquiera de ellas.
+
+## Esquema de la base de datos
+
+En el primer inicio, Compose crea la base `restaurante`, el usuario de
+aplicación y ejecuta [`db/001_init.sql`](../db/001_init.sql). El archivo crea
+las tablas e inserta cinco platos de ejemplo. Después,
+[`db/003_demo_accounts.sql`](../db/003_demo_accounts.sql) agrega las cuentas
+para probar los dos roles y `db/007_app_user_permissions.sql` limita los
+permisos del usuario de la API. MySQL guarda los datos en `mysql_data`.
+
+Para consultar las tablas y el menú:
+
+```powershell
+docker compose -f compose\docker-compose.yml exec mysql mysql -urestaurante_app -p restaurante
+```
+
+En el prompt de MySQL Workbench o del cliente interactivo, ejecuta `SHOW
+TABLES;` o `SELECT nombre, precio FROM platos;`.
+
+Los scripts de `/docker-entrypoint-initdb.d` se ejecutan solamente cuando MySQL inicializa un volumen vacío. Si editas `001_init.sql` después de que la base ya se creó, MySQL no vuelve a ejecutarlo automáticamente; cualquier cambio posterior debe aplicarse explícitamente a las bases existentes. Para los compañeros que clonen el proyecto y creen una base desde cero, basta con este archivo de inicio.
 
 ## Acceder al bastión por SSH
 
@@ -106,16 +297,16 @@ No compartas ni subas la clave privada (`id_ed25519`) al repositorio. El puerto 
 En una ventana de PowerShell, inicia la captura dentro del bastión:
 
 ```powershell
-docker exec -it bastion tcpdump -ni any
+docker compose -f compose\docker-compose.yml exec -T bastion tcpdump -ni any -c 6
 ```
 
 En otra ventana, genera tráfico HTTP:
 
 ```powershell
-docker exec bastion curl -I --max-time 5 http://192.168.10.2
+docker compose -f compose\docker-compose.yml exec -T bastion curl -sS --max-time 5 http://192.168.10.2/health
 ```
 
-Detén la captura con `Ctrl+C`.
+La captura termina automáticamente después de registrar seis paquetes.
 
 ## Pausar y reanudar los servicios
 
@@ -134,4 +325,4 @@ Desde la raíz del repositorio:
 docker compose -f compose\docker-compose.yml down
 ```
 
-Este comando detiene y elimina los contenedores y redes. No uses `down -v` si quieres conservar los volúmenes. MySQL usa actualmente un volumen anónimo; `down` no lo elimina, pero un `up` posterior puede crear otro volumen, así que no se debe asumir que los datos persistirán entre recreaciones.
+Este comando detiene y elimina los contenedores y redes, pero conserva el volumen nombrado `mysql_data`. No uses `down -v` si quieres conservar la base de datos: esa opción elimina también el volumen y todos sus datos.
