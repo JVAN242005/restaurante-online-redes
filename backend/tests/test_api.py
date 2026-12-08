@@ -21,6 +21,8 @@ class RestaurantApiIntegrationTests(unittest.TestCase):
         self.suffix = secrets.token_hex(6)
         self.user_email = f"api-test-user-{self.suffix}@example.test"
         self.admin_email = f"api-test-admin-{self.suffix}@example.test"
+        self.kitchen_email = f"api-test-kitchen-{self.suffix}@example.test"
+        self.courier_email = f"api-test-courier-{self.suffix}@example.test"
         self.admin_order_name = f"API test admin order {self.suffix}"
         self.addCleanup(self.cleanup_test_data)
 
@@ -144,12 +146,47 @@ class RestaurantApiIntegrationTests(unittest.TestCase):
             (self.admin_order_name, self.user_email, self.admin_email),
         )
         cursor.execute(
-            "DELETE FROM usuarios WHERE email IN (%s, %s)",
-            (self.user_email, self.admin_email),
+            "DELETE FROM usuarios WHERE email IN (%s, %s, %s, %s)",
+            (
+                self.user_email,
+                self.admin_email,
+                self.kitchen_email,
+                self.courier_email,
+            ),
         )
         connection.commit()
         cursor.close()
         connection.close()
+
+    def create_staff_token(self, email, role):
+        connection = self.connect_to_database()
+        cursor = connection.cursor()
+        cursor.execute(
+            """
+            INSERT INTO usuarios (nombre, email, telefono, password_hash, rol)
+            VALUES (%s, %s, %s, %s, %s)
+            """,
+            (
+                role.title(),
+                email,
+                "6000-0005",
+                PasswordHash.recommended().hash("test-staff-password-123"),
+                role,
+            ),
+        )
+        connection.commit()
+        cursor.close()
+        connection.close()
+        code, result = self.api_request(
+            "/api/auth/token",
+            method="POST",
+            form={
+                "username": email,
+                "password": "test-staff-password-123",
+            },
+        )
+        self.assertEqual(code, 200, result)
+        return result["access_token"]
 
     def test_customer_order_and_admin_order_management(self):
         code, invalid_phone = self.api_request(
@@ -294,10 +331,131 @@ class RestaurantApiIntegrationTests(unittest.TestCase):
             token=self.admin_token,
         )
         self.assertEqual(code, 204)
-
         code, _ = self.api_request(
             f"/api/admin/pedidos/{order_id}",
             method="DELETE",
             token=self.admin_token,
         )
         self.assertEqual(code, 204)
+
+    def test_staff_workflow_tracks_roles_and_order_history(self):
+        kitchen_token = self.create_staff_token(self.kitchen_email, "cocina")
+        courier_token = self.create_staff_token(self.courier_email, "repartidor")
+        code, dishes = self.api_request("/api/platos")
+        self.assertEqual(code, 200)
+
+        code, order = self.api_request(
+            "/api/pedidos",
+            method="POST",
+            token=self.user_token,
+            payload={
+                "tipo_pedido": "delivery",
+                "direccion_entrega": "Staff workflow test address",
+                "items": [{"plato_id": dishes[0]["id"], "cantidad": 1}],
+            },
+        )
+        self.assertEqual(code, 201, order)
+        order_id = order["id"]
+        self.assertEqual([event["estado"] for event in order["historial"]], ["pendiente"])
+
+        code, _ = self.api_request("/api/staff/pedidos", token=self.user_token)
+        self.assertEqual(code, 403)
+
+        code, kitchen_orders = self.api_request(
+            "/api/staff/pedidos",
+            token=kitchen_token,
+        )
+        self.assertEqual(code, 200)
+        self.assertIn(order_id, [item["id"] for item in kitchen_orders])
+
+        code, invalid_transition = self.api_request(
+            f"/api/staff/pedidos/{order_id}/estado",
+            method="PATCH",
+            token=kitchen_token,
+            payload={"estado": "en_camino"},
+        )
+        self.assertEqual(code, 409, invalid_transition)
+
+        for state in ("en_cocina", "listo"):
+            code, updated = self.api_request(
+                f"/api/staff/pedidos/{order_id}/estado",
+                method="PATCH",
+                token=kitchen_token,
+                payload={"estado": state},
+            )
+            self.assertEqual(code, 200, updated)
+            self.assertEqual(updated["estado"], state)
+
+        code, courier_orders = self.api_request(
+            "/api/staff/pedidos",
+            token=courier_token,
+        )
+        self.assertEqual(code, 200)
+        self.assertIn(order_id, [item["id"] for item in courier_orders])
+
+        for state in (
+            "llegando_a_recoger",
+            "pedido_recogido",
+            "en_camino",
+            "en_destino",
+            "entregado",
+        ):
+            code, updated = self.api_request(
+                f"/api/staff/pedidos/{order_id}/estado",
+                method="PATCH",
+                token=courier_token,
+                payload={"estado": state},
+            )
+            self.assertEqual(code, 200, updated)
+            self.assertEqual(updated["estado"], state)
+
+        self.assertEqual(updated["repartidor_id"], self.staff_user_id(self.courier_email))
+        self.assertEqual(
+            [event["estado"] for event in updated["historial"]],
+            [
+                "pendiente",
+                "en_cocina",
+                "listo",
+                "llegando_a_recoger",
+                "pedido_recogido",
+                "en_camino",
+                "en_destino",
+                "entregado",
+            ],
+        )
+
+        code, courier_orders = self.api_request(
+            "/api/staff/pedidos",
+            token=courier_token,
+        )
+        self.assertEqual(code, 200)
+        self.assertNotIn(order_id, [item["id"] for item in courier_orders])
+
+        code, pickup_order = self.api_request(
+            "/api/pedidos",
+            method="POST",
+            token=self.user_token,
+            payload={
+                "tipo_pedido": "pickup",
+                "items": [{"plato_id": dishes[0]["id"], "cantidad": 1}],
+            },
+        )
+        self.assertEqual(code, 201, pickup_order)
+        for state in ("en_cocina", "listo", "entregado"):
+            code, updated_pickup = self.api_request(
+                f"/api/staff/pedidos/{pickup_order['id']}/estado",
+                method="PATCH",
+                token=kitchen_token,
+                payload={"estado": state},
+            )
+            self.assertEqual(code, 200, updated_pickup)
+            self.assertEqual(updated_pickup["estado"], state)
+
+    def staff_user_id(self, email):
+        connection = self.connect_to_database()
+        cursor = connection.cursor()
+        cursor.execute("SELECT id FROM usuarios WHERE email = %s", (email,))
+        user_id = cursor.fetchone()[0]
+        cursor.close()
+        connection.close()
+        return user_id

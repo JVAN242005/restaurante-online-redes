@@ -91,3 +91,12 @@ def require_admin(current_user: Annotated[dict, Depends(get_current_user)]):
             detail="Esta operación requiere permisos de administrador.",
         )
     return current_user
+
+
+def require_order_staff(current_user: Annotated[dict, Depends(get_current_user)]):
+    if current_user["rol"] not in {"cocina", "repartidor"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Esta operación requiere un perfil de cocina o reparto.",
+        )
+    return current_user

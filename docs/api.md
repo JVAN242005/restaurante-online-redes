@@ -7,34 +7,32 @@ La API está implementada con FastAPI y se ejecuta en dos réplicas del servicio
 local, Swagger está disponible a través del balanceador en
 `http://127.0.0.1:8080/docs`.
 
-El futuro frontend puede llamar a la API usando rutas relativas como
+El frontend React/Vite consume la API mediante rutas relativas como
 `/api/platos` y `/api/auth/token`. El balanceador reenvía esas rutas a las
 réplicas del backend; así frontend y API comparten origen y no se necesita
-habilitar CORS para el desarrollo local. Redis guarda temporalmente la
+habilitar CORS para el despliegue local. Redis guarda temporalmente la
 respuesta del menú y la API vuelve a MySQL si Redis no está disponible.
 
-La aplicación calcula los precios y totales en el servidor a partir de los platos disponibles en MySQL. Un pedido puede incluir varios platos. Las contraseñas de las cuentas se guardan como hashes Argon2; el rol de administrador se verifica desde la base de datos en cada solicitud protegida.
+La aplicación calcula los precios y totales en el servidor a partir de los platos disponibles en MySQL. Un pedido puede incluir varios platos. Las contraseñas de las cuentas se guardan como hashes Argon2; el rol de cada cuenta se verifica desde la base de datos en cada solicitud protegida.
 
 ## Cuentas y permisos
 
-| Acción | Cliente autenticado (`user`) | Administrador (`admin`) |
-|---|---:|---:|
-| Consultar el menú | Sí | Sí |
-| Registrarse e iniciar sesión | Sí | Inicia sesión |
-| Crear un pedido propio | Sí | Sí |
-| Consultar sus pedidos | Sí | Sí |
-| Ver todos los pedidos | No | Sí |
-| Crear un pedido para un cliente | No | Sí |
-| Editar o eliminar pedidos | No | Sí |
+| Acción | Cliente (`user`) | Cocina (`cocina`) | Reparto (`repartidor`) | Administrador (`admin`) |
+|---|---:|---:|---:|---:|
+| Consultar el menú | Sí | Sí | Sí | Sí |
+| Crear un pedido propio | Sí | No | No | Sí |
+| Consultar pedidos propios | Sí | No | No | Sí |
+| Ver pedidos operativos | No | Cocina | Repartos disponibles/asignados | Todos |
+| Avanzar preparación | No | Sí | No | Sí |
+| Actualizar etapas de delivery | No | No | Pedidos asignados | Sí |
+| Editar o eliminar pedidos | No | No | No | Sí |
 
-El endpoint público de registro siempre crea cuentas `user`; no acepta crear administradores. Para pruebas locales se cargan dos cuentas demo desde [`db/003_demo_accounts.sql`](../db/003_demo_accounts.sql):
-
-| Rol | Correo | Contraseña |
-|---|---|---|
-| Admin | `admin@restaurante.local` | `admin123!` |
-| Cliente | `cliente@restaurante.local` | `Cliente1234!` |
-
-Estas credenciales son únicamente para la demostración local del curso.
+El endpoint público de registro siempre crea cuentas `user`; no acepta crear
+administradores. El seed
+[`db/003_demo_accounts.sql`](../db/003_demo_accounts.sql) incluye cuentas de
+demostración, pero el repositorio no publica sus contraseñas. Para pruebas,
+registra un cliente desde la API y crea el administrador con la utilidad
+interactiva indicada en la [guía de despliegue](despliegue.md#administradores).
 
 Todos los teléfonos deben usar exactamente el formato `0000-0000`, por ejemplo `6123-4567`. La API rechaza números sin guion, con espacios u otros formatos.
 
@@ -50,11 +48,20 @@ Todos los teléfonos deben usar exactamente el formato `0000-0000`, por ejemplo 
 | `PATCH` | `/api/auth/me` | Autenticado | Actualiza el teléfono de la cuenta |
 | `POST` | `/api/pedidos` | Cliente autenticado | Crea un pedido asociado a su cuenta |
 | `GET` | `/api/pedidos/mis-pedidos` | Autenticado | Lista solo los pedidos de esa cuenta |
+| `GET` | `/api/staff/pedidos` | Cocina o reparto | Lista los pedidos operativos del perfil |
+| `PATCH` | `/api/staff/pedidos/{pedido_id}/estado` | Cocina o reparto | Avanza un pedido según las transiciones permitidas |
 | `GET` | `/api/admin/pedidos` | Admin | Lista todos los pedidos |
 | `POST` | `/api/admin/pedidos` | Admin | Crea un pedido para un cliente |
 | `GET` | `/api/admin/pedidos/{pedido_id}` | Admin | Consulta un pedido |
 | `PATCH` | `/api/admin/pedidos/{pedido_id}` | Admin | Actualiza datos, estado o platos del pedido |
 | `DELETE` | `/api/admin/pedidos/{pedido_id}` | Admin | Elimina un pedido y sus detalles |
+
+Cada pedido incluye `historial`, una lista cronológica de estados con fecha y
+actor. Cocina puede avanzar `pendiente` → `en_cocina` → `listo`; para pedidos
+de retiro también confirma `entregado`. Reparto reclama un pedido listo y lo
+avanza por `llegando_a_recoger` → `pedido_recogido` → `en_camino` →
+`en_destino` → `entregado`. El servidor rechaza saltos de estado y cambios
+desde roles no autorizados.
 
 ## Flujo de pruebas manuales en Swagger
 
@@ -72,7 +79,8 @@ Todos los teléfonos deben usar exactamente el formato `0000-0000`, por ejemplo 
    }
    ```
 
-5. Pulsa **Authorize**. Para cliente, usa el correo y la contraseña de esa cuenta; para admin, usa las credenciales demo de arriba.
+5. Pulsa **Authorize**. Usa las credenciales que definiste para el cliente
+   registrado o para el administrador local creado con la utilidad interactiva.
 6. Envía `POST /api/pedidos` con varios elementos. No envíes el teléfono, precios ni total: el nombre y teléfono salen de la cuenta, y el backend calcula el total.
 
    ```json
@@ -91,6 +99,10 @@ Todos los teléfonos deben usar exactamente el formato `0000-0000`, por ejemplo 
 
 7. Con el cliente, prueba `GET /api/pedidos/mis-pedidos`; intenta `GET /api/admin/pedidos` y confirma que responde `403`.
 8. Autorízate como admin y prueba listar, consultar, cambiar el estado, reemplazar los platos y eliminar el pedido.
+9. Para probar los paneles operativos, cambia desde una sesión administrativa
+   de MySQL el `rol` de cuentas de prueba a `cocina` o `repartidor`, vuelve a
+   iniciar sesión y abre la sección del perfil correspondiente. El registro
+   público siempre crea clientes.
 
 Para un pedido `pickup`, se puede omitir `direccion_entrega`. Para `delivery`, debe contener una dirección no vacía.
 
@@ -121,6 +133,7 @@ Crean cuentas y pedidos temporales con nombres aleatorios. Al terminar, borran s
 - `db/003_demo_accounts.sql`: cuentas conocidas de demostración.
 - `db/004_user_phone.sql`: migración de cuentas existentes para agregar teléfono sin borrar datos.
 - `db/005_phone_format.sql` y `db/006_order_phone_format.sql`: normalización y restricciones del formato telefónico.
+- `db/008_order_workflow.sql`: agrega perfiles operativos, asignación de repartidor e historial para bases existentes.
 
 `main.py` crea la aplicación FastAPI y registra los routers. Las rutas están separadas por responsabilidad, y la lógica común de pedidos está en `services/orders.py`.
 

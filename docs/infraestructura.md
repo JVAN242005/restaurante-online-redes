@@ -3,45 +3,38 @@
 ## Arquitectura
 
 El stack separa la entrada web, la API, los datos y la administración. El
-frontend y la API son servicios escalables; el balanceador es el único punto
-HTTP publicado en el host.
+frontend y la API son servicios escalables. El balanceador publica HTTP en
+`127.0.0.1:8080`; DNS y MySQL también se enlazan a localhost. SSH del bastión
+se publica en el puerto `2222` del host en todas sus interfaces, por lo que
+debe protegerse con el firewall del equipo.
 
-```text
-Navegador
-   |
-   v
-Balanceador Nginx :8080
-   | /                         | /api/
-   v                            v
-Frontend x2                 FastAPI x2
-                                 |       \
-                                 v        v
-                              Redis     MySQL
-                           (caché menú) (datos)
-
-Administrador -- SSH :2222 --> Bastión -- acceso a redes internas
-```
+![Diagrama lógico de la arquitectura](diagrama-arquitectura.png)
 
 ## Redes y direccionamiento
 
 Se conservan las subredes existentes del diseño:
 
-| Red Docker | Subred | Función |
-|---|---|---|
-| `frontend_net` | `192.168.10.0/26` | Balanceador y réplicas web |
-| `backend_net` | `192.168.10.64/27` | Réplicas API, Redis y balanceador |
-| `db_net` | `192.168.10.96/28` | MySQL y conexiones privadas de la API |
-| `admin_net` | `192.168.50.0/24` | Administración y acceso por bastión |
+| Red Docker | Subred | Rango de hosts | Broadcast | Gateway real | Servicios | Hosts necesarios¹ | Capacidad útil | Direcciones libres |
+|---|---|---|---|---|---:|---:|---:|---:|
+| `frontend_net` | `192.168.10.0/26` | `192.168.10.1–192.168.10.62` | `192.168.10.63` | `192.168.10.16` | 5 | 6 | 62 | 56 |
+| `backend_net` | `192.168.10.64/27` | `192.168.10.65–192.168.10.94` | `192.168.10.95` | `192.168.10.80` | 6 | 7 | 30 | 23 |
+| `db_net` | `192.168.10.96/28` | `192.168.10.97–192.168.10.110` | `192.168.10.111` | `192.168.10.104` | 5 | 6 | 14 | 8 |
+| `admin_net` | `192.168.50.0/24` | `192.168.50.1–192.168.50.254` | `192.168.50.255` | `192.168.50.1` | 1 | 2 | 254 | 252 |
 
-Las tres subredes de aplicación conservan las máscaras VLSM entregadas. Las IP
-de servicio documentadas (`192.168.10.2` para frontend y `192.168.10.66` para
-backend) ahora pertenecen a las interfaces del balanceador; este distribuye
-el tráfico a las réplicas, cuyas IP son dinámicas.
+¹ Incluye un host para el gateway. Servicios cuenta los contenedores conectados
+a cada red, incluidas las réplicas; hosts necesarios = servicios + gateway.
+Direcciones libres = capacidad útil - hosts necesarios.
+Los gateways indicados se comprobaron con `docker network inspect`; Docker los
+asigna dentro de los rangos IPAM configurados. La capacidad útil excluye la
+dirección de red y la de broadcast. Las tres subredes de aplicación se
+subdividen sin superposición dentro de `192.168.10.0/24`; administración usa
+`192.168.50.0/24`.
 
 `backend_net`, `db_net` y `admin_net` son redes internas de Docker. El backend
 no está conectado directamente a `frontend_net`; el balanceador reenvía las
-peticiones a la red correspondiente. MySQL solo está publicado en
-`127.0.0.1:3306` para herramientas locales, no en la red externa.
+peticiones a la red correspondiente. MySQL permanece en `db_net`; Compose
+también publica `3306` únicamente en `127.0.0.1` para acceso desde el mismo
+host. Workbench puede usar el túnel SSH documentado abajo.
 
 Las réplicas no usan IP fija. Docker Compose las descubre por el nombre del
 servicio, lo que permite escalarlas sin cambiar la configuración del
@@ -51,13 +44,17 @@ balanceador.
 
 | Servicio/interfaz | Dirección |
 |---|---|
+| Gateway, `frontend_net` | `192.168.10.16` |
 | Balanceador, `frontend_net` | `192.168.10.2` |
+| Gateway, `backend_net` | `192.168.10.80` |
 | Balanceador, `backend_net` | `192.168.10.66` |
 | Redis | `192.168.10.68` |
 | DNS, `frontend_net` | `192.168.10.4` |
 | DNS, `backend_net` | `192.168.10.69` |
+| Gateway, `db_net` | `192.168.10.104` |
 | DNS, `db_net` | `192.168.10.100` |
 | MySQL | `192.168.10.98` |
+| Gateway, `admin_net` | `192.168.50.1` |
 | Bastión, `admin_net` | `192.168.50.2` |
 | Bastión, `frontend_net` | `192.168.10.3` |
 | Bastión, `backend_net` | `192.168.10.67` |
@@ -74,7 +71,24 @@ balanceador.
   Compose. `dnsmasq` publica nombres del proyecto para las pruebas desde el
   host.
 - La administración SSH entra por el bastión en el puerto `2222`; el bastión
-  acepta llaves y no contraseñas.
+  acepta llaves y no contraseñas. Compose publica `2222:22` sin restringir la
+  interfaz del host; limita el acceso mediante el firewall y usa únicamente
+  redes confiables.
+
+## Puertos
+
+| Puerto | Servicio | Alcance |
+|---|---|---|
+| `127.0.0.1:8080/tcp` | Balanceador HTTP | Host local; entrada de la app |
+| `2222/tcp` | SSH del bastión | Todas las interfaces del host; autenticación por llave y firewall |
+| `127.0.0.1:53/tcp,udp` | DNS del proyecto | Consultas desde el host local |
+| `127.0.0.1:3306/tcp` | MySQL | Solo el host local; además permanece en `db_net` |
+| `80/tcp` | Frontend Nginx | Solo redes Docker |
+| `8000/tcp` | API FastAPI | Solo redes Docker |
+| `6379/tcp` | Redis | Solo `backend_net` |
+
+Para MySQL Workbench, el túnel SSH crea el puerto local `127.0.0.1:3307` y lo
+dirige a `192.168.10.98:3306` a través del bastión.
 
 ## Balanceo y réplicas
 
@@ -92,9 +106,10 @@ compartir ni subir esos archivos.
 ## Monitoreo
 
 El bastión incluye `tcpdump` y los permisos de red necesarios para capturar
-tráfico. La guía de despliegue indica cómo capturar una petición HTTP al
-balanceador y guardar evidencia. Esto satisface la herramienta de monitoreo
-mínima del enunciado; no se incluye un panel Netdata/Prometheus en esta etapa.
+tráfico. La evidencia de validación registra una solicitud `GET /health`, su
+respuesta `HTTP/1.1 200 OK` y cero paquetes descartados:
+[captura tcpdump](evidencias/tcpdump-balanceador.txt). No se incluye un panel
+Netdata/Prometheus ni gráficas de métricas en esta etapa.
 
 ## Alcance actual
 

@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -52,7 +53,7 @@ class UserResponse(BaseModel):
     nombre: str
     email: str
     telefono: str | None
-    rol: Literal["user", "admin"]
+    rol: Literal["user", "admin", "cocina", "repartidor"]
 
 
 class UserPhoneUpdate(BaseModel):
@@ -96,7 +97,10 @@ class PedidoUpdate(BaseModel):
         "pendiente",
         "en_cocina",
         "listo",
+        "llegando_a_recoger",
+        "pedido_recogido",
         "en_camino",
+        "en_destino",
         "entregado",
         "cancelado",
     ] | None = None
@@ -111,13 +115,35 @@ class PedidoItemResponse(BaseModel):
     subtotal: Decimal
 
 
+class PedidoEstadoHistorialResponse(BaseModel):
+    estado: str
+    cambiado_en: datetime
+    actor_nombre: str | None
+    actor_rol: str | None
+
+
 class PedidoResponse(BaseModel):
     id: int
     usuario_id: int | None
+    repartidor_id: int | None
     cliente_nombre: str
     cliente_telefono: str
     tipo_pedido: str
     direccion_entrega: str | None
     total: Decimal
     estado: str
+    creado_en: datetime
+    historial: list[PedidoEstadoHistorialResponse]
     items: list[PedidoItemResponse]
+
+
+class PedidoEstadoUpdate(BaseModel):
+    estado: Literal[
+        "en_cocina",
+        "listo",
+        "entregado",
+        "llegando_a_recoger",
+        "pedido_recogido",
+        "en_camino",
+        "en_destino",
+    ]

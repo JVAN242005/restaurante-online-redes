@@ -43,8 +43,9 @@ def get_order_lines(cursor, order_ids: list[int]):
 def fetch_orders(cursor, where_clause: str, params: tuple = ()):
     cursor.execute(
         f"""
-        SELECT p.id, p.usuario_id, p.cliente_nombre, p.cliente_telefono,
-               p.tipo_pedido, p.direccion_entrega, p.total, p.estado
+        SELECT p.id, p.usuario_id, p.repartidor_id, p.cliente_nombre,
+               p.cliente_telefono, p.tipo_pedido, p.direccion_entrega,
+               p.total, p.estado, p.creado_en
         FROM pedidos AS p
         WHERE {where_clause}
         ORDER BY p.id DESC
@@ -52,11 +53,55 @@ def fetch_orders(cursor, where_clause: str, params: tuple = ()):
         params,
     )
     orders = cursor.fetchall()
-    lines_by_order = get_order_lines(cursor, [order["id"] for order in orders])
+    order_ids = [order["id"] for order in orders]
+    lines_by_order = get_order_lines(cursor, order_ids)
+    history_by_order = {order_id: [] for order_id in order_ids}
+    if order_ids:
+        placeholders = ", ".join(["%s"] * len(order_ids))
+        cursor.execute(
+            f"""
+            SELECT pedido_id, estado, cambiado_en, actor_nombre, actor_rol
+            FROM pedido_estado_historial
+            WHERE pedido_id IN ({placeholders})
+            ORDER BY id
+            """,
+            tuple(order_ids),
+        )
+        for event in cursor.fetchall():
+            history_by_order[event["pedido_id"]].append(
+                {
+                    "estado": event["estado"],
+                    "cambiado_en": event["cambiado_en"],
+                    "actor_nombre": event["actor_nombre"],
+                    "actor_rol": event["actor_rol"],
+                }
+            )
     return [
-        {**order, "items": lines_by_order[order["id"]]}
+        {
+            **order,
+            "items": lines_by_order[order["id"]],
+            "historial": history_by_order[order["id"]],
+        }
         for order in orders
     ]
+
+
+def record_order_status(cursor, order_id: int, state: str, actor: dict | None):
+    cursor.execute(
+        """
+        INSERT INTO pedido_estado_historial (
+            pedido_id, estado, actor_id, actor_nombre, actor_rol
+        )
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        (
+            order_id,
+            state,
+            actor["id"] if actor else None,
+            actor["nombre"] if actor else None,
+            actor["rol"] if actor else None,
+        ),
+    )
 
 
 def get_available_dishes(cursor, items: list[PedidoItemCreate]):
@@ -91,6 +136,7 @@ def insert_order(
     tipo_pedido: str,
     direccion_entrega: str | None,
     items: list[PedidoItemCreate],
+    actor: dict | None = None,
 ):
     validate_delivery(tipo_pedido, direccion_entrega)
     dishes = get_available_dishes(cursor, items)
@@ -147,16 +193,5 @@ def insert_order(
             for line in order_lines
         ],
     )
-    return {
-        "id": order_id,
-        "usuario_id": usuario_id,
-        "cliente_nombre": cliente_nombre,
-        "cliente_telefono": cliente_telefono,
-        "tipo_pedido": tipo_pedido,
-        "direccion_entrega": (
-            (direccion_entrega or "").strip() if tipo_pedido == "delivery" else None
-        ),
-        "total": total,
-        "estado": "pendiente",
-        "items": order_lines,
-    }
+    record_order_status(cursor, order_id, "pendiente", actor)
+    return fetch_orders(cursor, "p.id = %s", (order_id,))[0]

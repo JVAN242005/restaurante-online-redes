@@ -1,10 +1,13 @@
-export type Role = "user" | "admin";
+export type Role = "user" | "admin" | "cocina" | "repartidor";
 export type OrderType = "delivery" | "pickup";
 export type OrderStatus =
   | "pendiente"
   | "en_cocina"
   | "listo"
+  | "llegando_a_recoger"
+  | "pedido_recogido"
   | "en_camino"
+  | "en_destino"
   | "entregado"
   | "cancelado";
 
@@ -32,15 +35,25 @@ export interface OrderItem {
   subtotal: string | number;
 }
 
+export interface OrderStatusEvent {
+  estado: OrderStatus;
+  cambiado_en: string;
+  actor_nombre: string | null;
+  actor_rol: Role | null;
+}
+
 export interface Order {
   id: number;
   usuario_id: number | null;
+  repartidor_id: number | null;
   cliente_nombre: string;
   cliente_telefono: string;
   tipo_pedido: OrderType;
   direccion_entrega: string | null;
   total: string | number;
   estado: OrderStatus;
+  creado_en: string;
+  historial: OrderStatusEvent[];
   items: OrderItem[];
 }
 
@@ -65,7 +78,10 @@ export const ORDER_STATUSES: OrderStatus[] = [
   "pendiente",
   "en_cocina",
   "listo",
+  "llegando_a_recoger",
+  "pedido_recogido",
   "en_camino",
+  "en_destino",
   "entregado",
   "cancelado",
 ];

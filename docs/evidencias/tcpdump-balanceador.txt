@@ -1,0 +1,15 @@
+﻿tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
+listening on eth0, link-type EN10MB (Ethernet), snapshot length 262144 bytes
+2026-12-08 18:17:36.938731 IP 192.168.10.3.58550 > 192.168.10.2.80: Flags [S], seq 3865828600, win 64240, options [mss 1460,sackOK,TS val 1676889290 ecr 0,nop,wscale 10], length 0
+2026-12-08 18:17:36.938845 IP 192.168.10.2.80 > 192.168.10.3.58550: Flags [S.], seq 1733536020, ack 3865828601, win 65160, options [mss 1460,sackOK,TS val 2853786166 ecr 1676889290,nop,wscale 10], length 0
+2026-12-08 18:17:36.938883 IP 192.168.10.3.58550 > 192.168.10.2.80: Flags [.], ack 1, win 63, options [nop,nop,TS val 1676889290 ecr 2853786166], length 0
+2026-12-08 18:17:36.939029 IP 192.168.10.3.58550 > 192.168.10.2.80: Flags [P.], seq 1:83, ack 1, win 63, options [nop,nop,TS val 1676889290 ecr 2853786166], length 82: HTTP: GET /health HTTP/1.1
+2026-12-08 18:17:36.939065 IP 192.168.10.2.80 > 192.168.10.3.58550: Flags [.], ack 83, win 64, options [nop,nop,TS val 2853786166 ecr 1676889290], length 0
+2026-12-08 18:17:37.272889 IP 192.168.10.2.80 > 192.168.10.3.58550: Flags [P.], seq 1:220, ack 83, win 64, options [nop,nop,TS val 2853786500 ecr 1676889290], length 219: HTTP: HTTP/1.1 200 OK
+2026-12-08 18:17:37.272953 IP 192.168.10.3.58550 > 192.168.10.2.80: Flags [.], ack 220, win 63, options [nop,nop,TS val 1676889624 ecr 2853786500], length 0
+2026-12-08 18:17:37.273236 IP 192.168.10.3.58550 > 192.168.10.2.80: Flags [F.], seq 83, ack 220, win 63, options [nop,nop,TS val 1676889625 ecr 2853786500], length 0
+2026-12-08 18:17:37.273433 IP 192.168.10.2.80 > 192.168.10.3.58550: Flags [F.], seq 220, ack 84, win 64, options [nop,nop,TS val 2853786501 ecr 1676889625], length 0
+2026-12-08 18:17:37.273453 IP 192.168.10.3.58550 > 192.168.10.2.80: Flags [.], ack 221, win 63, options [nop,nop,TS val 1676889625 ecr 2853786501], length 0
+10 packets captured
+10 packets received by filter
+0 packets dropped by kernel

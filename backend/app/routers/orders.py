@@ -8,15 +8,17 @@ from mysql.connector import Error
 from app.database import connect_to_database
 from app.schemas import (
     AdminPedidoCreate,
+    PedidoEstadoUpdate,
     PedidoResponse,
     PedidoUpdate,
     UserPedidoCreate,
 )
-from app.security import get_current_user, require_admin
+from app.security import get_current_user, require_admin, require_order_staff
 from app.services.orders import (
     fetch_orders,
     get_available_dishes,
     insert_order,
+    record_order_status,
     validate_delivery,
 )
 
@@ -51,6 +53,7 @@ def create_user_order(
             tipo_pedido=pedido.tipo_pedido,
             direccion_entrega=pedido.direccion_entrega,
             items=pedido.items,
+            actor=current_user,
         )
         connection.commit()
         return order
@@ -117,6 +120,7 @@ def create_admin_order(
             tipo_pedido=pedido.tipo_pedido,
             direccion_entrega=pedido.direccion_entrega,
             items=pedido.items,
+            actor=admin,
         )
         connection.commit()
         return order
@@ -148,6 +152,144 @@ def list_all_orders(admin: Annotated[dict, Depends(require_admin)]):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="No se pudieron consultar los pedidos.",
+        ) from exc
+    finally:
+        if cursor is not None:
+            cursor.close()
+        connection.close()
+
+
+@router.get("/staff/pedidos", response_model=list[PedidoResponse])
+def list_staff_orders(
+    staff: Annotated[dict, Depends(require_order_staff)],
+):
+    if staff["rol"] == "cocina":
+        where_clause = """
+            p.estado IN ('pendiente', 'en_cocina')
+            OR (p.tipo_pedido = 'pickup' AND p.estado = 'listo')
+        """
+        params = ()
+    else:
+        where_clause = """
+            p.tipo_pedido = 'delivery'
+            AND (
+                (p.estado = 'listo' AND p.repartidor_id IS NULL)
+                OR (
+                    p.repartidor_id = %s
+                    AND p.estado IN (
+                        'llegando_a_recoger', 'pedido_recogido',
+                        'en_camino', 'en_destino'
+                    )
+                )
+            )
+        """
+        params = (staff["id"],)
+
+    connection = connect_to_database()
+    cursor = None
+    try:
+        cursor = connection.cursor(dictionary=True)
+        return fetch_orders(cursor, where_clause, params)
+    except Error as exc:
+        logger.exception("No se pudieron consultar los pedidos operativos")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No se pudieron consultar los pedidos.",
+        ) from exc
+    finally:
+        if cursor is not None:
+            cursor.close()
+        connection.close()
+
+
+@router.patch(
+    "/staff/pedidos/{pedido_id}/estado",
+    response_model=PedidoResponse,
+)
+def update_staff_order_status(
+    pedido_id: int,
+    update: PedidoEstadoUpdate,
+    staff: Annotated[dict, Depends(require_order_staff)],
+):
+    connection = connect_to_database()
+    cursor = None
+    try:
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute(
+            """
+            SELECT id, tipo_pedido, estado, repartidor_id
+            FROM pedidos
+            WHERE id = %s
+            FOR UPDATE
+            """,
+            (pedido_id,),
+        )
+        order = cursor.fetchone()
+        if order is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="No existe ese pedido.",
+            )
+
+        next_state = update.estado
+        if staff["rol"] == "cocina":
+            allowed = (
+                (order["estado"] == "pendiente" and next_state == "en_cocina")
+                or (order["estado"] == "en_cocina" and next_state == "listo")
+                or (
+                    order["tipo_pedido"] == "pickup"
+                    and order["estado"] == "listo"
+                    and next_state == "entregado"
+                )
+            )
+        else:
+            allowed_transitions = {
+                "listo": "llegando_a_recoger",
+                "llegando_a_recoger": "pedido_recogido",
+                "pedido_recogido": "en_camino",
+                "en_camino": "en_destino",
+                "en_destino": "entregado",
+            }
+            allowed = (
+                order["tipo_pedido"] == "delivery"
+                and allowed_transitions.get(order["estado"]) == next_state
+                and (
+                    order["repartidor_id"] is None
+                    or order["repartidor_id"] == staff["id"]
+                )
+            )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="El cambio de estado no está permitido para este pedido.",
+            )
+
+        if staff["rol"] == "repartidor" and order["repartidor_id"] is None:
+            cursor.execute(
+                """
+                UPDATE pedidos
+                SET estado = %s, repartidor_id = %s
+                WHERE id = %s
+                """,
+                (next_state, staff["id"], pedido_id),
+            )
+        else:
+            cursor.execute(
+                "UPDATE pedidos SET estado = %s WHERE id = %s",
+                (next_state, pedido_id),
+            )
+        record_order_status(cursor, pedido_id, next_state, staff)
+        connection.commit()
+        return fetch_orders(cursor, "p.id = %s", (pedido_id,))[0]
+    except HTTPException:
+        connection.rollback()
+        raise
+    except Error as exc:
+        connection.rollback()
+        logger.exception("No se pudo actualizar el estado operativo")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No se pudo actualizar el estado del pedido.",
         ) from exc
     finally:
         if cursor is not None:
@@ -273,6 +415,8 @@ def update_order(
             f"UPDATE pedidos SET {assignments} WHERE id = %s",
             (*field_updates.values(), pedido_id),
         )
+        if "estado" in changes and changes["estado"] != existing["estado"]:
+            record_order_status(cursor, pedido_id, changes["estado"], admin)
         connection.commit()
         return fetch_orders(cursor, "p.id = %s", (pedido_id,))[0]
     except HTTPException:

@@ -38,7 +38,7 @@ Servicios implementados:
 - Frontend: SPA React con Vite y TypeScript, construida como archivos estáticos y servida por Nginx.
 - Balanceador: Nginx distribuye tráfico entre las réplicas web y API.
 - Backend: dos réplicas de FastAPI con autenticación y gestión de pedidos.
-- Base de datos: MySQL 8 con menú, usuarios y pedidos.
+- Base de datos: MySQL 8 con menú, usuarios, pedidos e historial de estados.
 - Caché: Redis para el menú.
 - DNS interno: dnsmasq.
 - Administración: servidor bastión con SSH por llaves.
@@ -72,7 +72,7 @@ Consulta [`docs/README.md`](docs/README.md) para el índice de documentación.
 
 ## Estado del proyecto
 
-La infraestructura incluye redes segmentadas, DNS, bastión, balanceador, dos réplicas web y API, MySQL, Redis y captura de tráfico con tcpdump. La interfaz web permite consultar el menú, registrarse, iniciar sesión, crear pedidos y consultar el historial; las cuentas administradoras pueden gestionar pedidos.
+La infraestructura incluye redes segmentadas, DNS, bastión, balanceador, dos réplicas web y API, MySQL, Redis y captura de tráfico con tcpdump. La interfaz web permite consultar el menú, registrarse, iniciar sesión y seguir pedidos. Los perfiles de cocina y reparto avanzan los estados de preparación y entrega; el administrador conserva las funciones de gestión.
 
 ## Despliegue rápido
 
@@ -86,9 +86,9 @@ docker compose -f compose\docker-compose.yml up -d --build --scale frontend=2 --
 docker compose -f compose\docker-compose.yml ps
 ```
 
-En una instalación nueva, MySQL crea la base `restaurante`, las tablas y el menú desde `db/001_init.sql`, y carga las cuentas de prueba desde `db/003_demo_accounts.sql`. Si ya tienes una base creada con la configuración anterior, antes de levantar el nuevo stack ejecuta `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Migrate-ExistingDatabase.ps1`; la migración conserva los datos y pide la contraseña root actual. El cambio de política solo aplica a ese proceso de PowerShell. La aplicación queda disponible en `http://127.0.0.1:8080` y Swagger en `http://127.0.0.1:8080/docs`. Para conectarte visualmente a la base desde MySQL Workbench, sigue la sección [Conectar MySQL Workbench](docs/despliegue.md#conectar-mysql-workbench).
+En una instalación nueva, MySQL crea la base, las tablas y el menú desde `db/001_init.sql`, y carga las cuentas demo desde `db/003_demo_accounts.sql`. Si conservas una base anterior, sigue la sección de [actualización de bases existentes](docs/despliegue.md#actualizar-una-base-de-datos-que-ya-existía), que incluye la migración de credenciales y `db/008_order_workflow.sql`; no borres el volumen. El cambio de política solo aplica a ese proceso de PowerShell. La aplicación queda disponible en `http://127.0.0.1:8080` y Swagger en `http://127.0.0.1:8080/docs`. Para conectarte desde MySQL Workbench, sigue la sección [Conectar MySQL Workbench](docs/despliegue.md#conectar-mysql-workbench).
 
-La API permite registrar clientes, iniciar sesión y crear pedidos con varios platos. Las operaciones de gestión de pedidos requieren una cuenta administradora; consulta la [guía de la API](docs/api.md) y la [guía de despliegue](docs/despliegue.md) para probarla.
+La API permite registrar clientes, iniciar sesión y crear pedidos con varios platos. El registro público siempre crea clientes; los perfiles operativos se habilitan de forma administrativa. Consulta la [guía de la API](docs/api.md) y la [guía de despliegue](docs/despliegue.md).
 
 ### Desarrollo del frontend
 
@@ -111,10 +111,14 @@ La imagen de producción se construye como parte del comando `docker compose ...
 
 ### Cuentas de prueba locales
 
-- Admin: `admin@restaurante.local` / `admin123!`
-- Cliente: `cliente@restaurante.local` / `Cliente1234!`
-
-Son cuentas públicas solo para pruebas locales del equipo; no las uses en producción.
+El registro público permite crear cuentas de cliente. Para crear una cuenta de
+administrador local, usa la utilidad descrita en la
+[guía de despliegue](docs/despliegue.md#administradores). Las cuentas de cocina
+y reparto se registran como clientes y un administrador les asigna el rol
+operativo siguiendo la sección de
+[actualización de bases existentes](docs/despliegue.md#actualizar-una-base-de-datos-que-ya-existía).
+Las contraseñas de prueba se definen localmente y no se publican en el
+repositorio.
 
 Para comprobar DNS y HTTP, y para detener el stack, sigue la [guía de despliegue](docs/despliegue.md).
 
@@ -137,10 +141,13 @@ Para comprobar DNS y HTTP, y para detener el stack, sigue la [guía de despliegu
 
 ---
 
-## Próximos Pasos
+## Pendiente para la entrega académica
 
-- Capturas de evidencia para la presentación final.
-- Despliegue y documentación final.
+- Completar las capturas de DNS, balanceo, réplicas y SSH; la captura de
+  tráfico con tcpdump está en
+  [docs/evidencias/tcpdump-balanceador.txt](docs/evidencias/tcpdump-balanceador.txt).
+- Revisar que direccionamiento y diagramas coincidan con el diseño aprobado.
+- Preparar la presentación y la demostración del flujo completo de pedidos.
 
 ---
 

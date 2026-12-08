@@ -170,6 +170,20 @@ export function getAdminOrders(): Promise<Order[]> {
   return request("/api/admin/pedidos");
 }
 
+export function getStaffOrders(): Promise<Order[]> {
+  return request("/api/staff/pedidos");
+}
+
+export function updateStaffOrderStatus(
+  id: number,
+  estado: OrderStatus,
+): Promise<Order> {
+  return request(`/api/staff/pedidos/${id}/estado`, {
+    method: "PATCH",
+    body: JSON.stringify({ estado }),
+  });
+}
+
 export function getAdminOrder(id: number): Promise<Order> {
   return request(`/api/admin/pedidos/${id}`);
 }

@@ -77,9 +77,10 @@ alguno no inicia, revisa sus logs antes de continuar.
 
 El balanceador está disponible en `http://127.0.0.1:8080`: envía `/` a las
 réplicas frontend y `/api/`, `/health` y `/docs` a las réplicas API. El DNS
-publica UDP/TCP 53 en localhost, el bastión publica SSH en TCP/2222 y MySQL
-queda disponible solo en `127.0.0.1:3306` para herramientas locales. La API
-no publica un puerto directo al host.
+publica UDP/TCP 53 en localhost. MySQL permanece en la red privada y publica
+el puerto `3306` solo en `127.0.0.1`; el bastión publica SSH en `2222` en
+todas las interfaces del host, así que limita ese puerto con el firewall. La
+API no publica un puerto directo al host.
 
 ## Verificar DNS y servicios
 
@@ -113,15 +114,22 @@ están en archivos locales bajo `secrets/`, no en Compose.
 
 ## Conectar MySQL Workbench
 
-MySQL publica el puerto `3306` solo en la computadora donde corre Docker. Abre
-MySQL Workbench en esa misma computadora y crea una conexión con estos datos:
+Como MySQL está aislado en la red privada de Docker, primero abre una ventana
+de PowerShell en la raíz del repositorio y ejecuta este túnel. Mantén esa
+ventana abierta mientras uses Workbench:
+
+```powershell
+ssh -N -i "$env:USERPROFILE\.ssh\id_ed25519" -o IdentitiesOnly=yes -L 127.0.0.1:3307:192.168.10.98:3306 -p 2222 root@127.0.0.1
+```
+
+En MySQL Workbench, crea una conexión con estos datos:
 
 | Campo | Valor |
 |---|---|
 | Connection Name | `Restaurante local Docker` |
 | Connection Method | `Standard TCP/IP` |
 | Hostname | `127.0.0.1` |
-| Port | `3306` |
+| Port | `3307` |
 | Username | `restaurante_app` |
 | Default Schema | `restaurante` |
 
@@ -145,9 +153,10 @@ FROM detalle_pedido
 ORDER BY pedido_id DESC, id;
 ```
 
-La conexión es local: `127.0.0.1` no permite conectarse a MySQL desde otra
-computadora de la red. Si Workbench no conecta, confirma primero que el
-servicio `mysql` esté saludable con `docker compose -f compose\docker-compose.yml ps`.
+El túnel solo acepta conexiones desde esta computadora. Si Workbench no
+conecta, confirma que el servicio `mysql` esté saludable con
+`docker compose -f compose\docker-compose.yml ps` y que la ventana de PowerShell
+del túnel siga abierta.
 
 ## Construir y probar el frontend
 
@@ -178,13 +187,13 @@ relativas como `/api/platos` desde ese mismo origen.
 Para comprobar qué réplica respondió:
 
 ```powershell
-curl.exe -I http://127.0.0.1:8080/
-curl.exe -I http://127.0.0.1:8080/health
+curl.exe -sSI http://127.0.0.1:8080/
+curl.exe -sS -D - -o NUL http://127.0.0.1:8080/health
 ```
 
 La respuesta muestra `X-Served-By`; el primer endpoint identifica una réplica
-frontend y el segundo una réplica API. Repite las peticiones para observar el
-balanceo.
+frontend y el segundo una réplica API. Para `/health` se usa GET, ya que el
+endpoint no acepta HEAD. Repite las peticiones para observar el balanceo.
 
 - `GET /health`: comprueba que la API puede conectarse a MySQL.
 - `GET /api/platos`: consulta el menú disponible.
@@ -226,19 +235,20 @@ Para recoger en el local, usa `"tipo_pedido": "pickup"` y puedes omitir `direcci
 
 ### Administradores
 
-El registro público **nunca** crea administradores. Para las pruebas del equipo, el primer inicio carga estas dos cuentas desde `db/003_demo_accounts.sql`:
+El registro público **nunca** crea administradores. Para las pruebas, registra
+un cliente desde la aplicación o desde `POST /api/auth/register`. Crea un
+administrador local con:
 
-| Rol | Correo (username) | Contraseña |
-|---|---|---|
-| Administrador | `admin@restaurante.local` | `admin123!` |
-| Cliente | `cliente@restaurante.local` | `Cliente1234!` |
+```powershell
+docker compose -f compose\docker-compose.yml exec --index 1 backend python -m app.create_admin
+```
 
-En Swagger, usa **Authorize** e introduce el correo y la contraseña de la cuenta. El usuario cliente puede crear y consultar sus pedidos; el administrador puede probar crear, listar, editar y eliminar pedidos desde `/api/admin/pedidos`. Los clientes también pueden registrarse con su propia contraseña en `POST /api/auth/register`; se guarda un hash Argon2 y nunca se les asigna el rol admin.
-
-Estas son cuentas de aplicación para pruebas locales. Si necesitas otro
-administrador, créalo con
-`docker compose -f compose\docker-compose.yml exec --index 1 backend python -m app.create_admin`;
-la utilidad también solicita su teléfono.
+La utilidad solicita los datos de la cuenta y su teléfono. En Swagger, pulsa
+**Authorize** e introduce las credenciales locales que definiste. El
+administrador puede probar las operaciones de `/api/admin/pedidos`; los
+clientes solo pueden crear y consultar sus pedidos. El registro público
+siempre crea el rol `user`. Las contraseñas de demostración no se publican en
+el repositorio.
 
 La referencia completa de endpoints, el modelo de datos y el flujo recomendado de pruebas está en [`docs/api.md`](api.md).
 
@@ -264,8 +274,18 @@ Las bases nuevas reciben usuarios con teléfono desde `db/001_init.sql`; Compose
 - Después de crear la columna `telefono` (o si ya existía), ejecuta `db/005_phone_format.sql` una sola vez. Normaliza los teléfonos de las cuentas cuando contienen ocho dígitos y añade su restricción de formato.
 - Ejecuta `db/006_order_phone_format.sql` una sola vez para normalizar y restringir los teléfonos guardados en pedidos. Antes, corrige manualmente cualquier pedido cuyo número no tenga ocho dígitos; la migración no inventa dígitos.
 - `db/007_app_user_permissions.sql` se ejecuta automáticamente al crear una base vacía. En una base existente, `scripts/Migrate-ExistingDatabase.ps1` configura el usuario `restaurante_app` con permisos de lectura y escritura limitados.
+- Ejecuta `db/008_order_workflow.sql` una sola vez para agregar los perfiles de cocina y reparto, el historial de estados y la asignación del repartidor. Conserva los pedidos existentes y registra el estado actual como primer evento; no reconstruye estados anteriores que no se guardaban.
 
-No ejecutes `002_auth.sql` si la tabla `usuarios` o la columna `usuario_id` ya existen. No ejecutes `004_user_phone.sql` si `telefono` ya está en `usuarios`. No repitas `005` ni `006` después de que terminen correctamente.
+No ejecutes `002_auth.sql` si la tabla `usuarios` o la columna `usuario_id` ya existen. No ejecutes `004_user_phone.sql` si `telefono` ya está en `usuarios`. No repitas `005`, `006` ni `008` después de que terminen correctamente.
+
+Para dar acceso operativo, crea la cuenta desde el registro normal y luego cambia su rol desde una sesión administrativa de MySQL:
+
+```sql
+UPDATE usuarios SET rol = 'cocina' WHERE email = 'cocinero@example.com';
+UPDATE usuarios SET rol = 'repartidor' WHERE email = 'repartidor@example.com';
+```
+
+Actualiza solo la cuenta correspondiente. Las cuentas nuevas siguen registrándose como clientes; no se puede elegir un rol operativo desde el formulario público.
 
 `JWT_SECRET_FILE` monta la clave JWT desde `secrets/jwt_secret.txt`. Debe ser
 el mismo secreto en todas las réplicas para que sus tokens sean válidos en
@@ -312,14 +332,16 @@ Conéctate usando la clave privada correspondiente:
 ssh -i "$env:USERPROFILE\.ssh\id_ed25519" -o IdentitiesOnly=yes -p 2222 root@localhost
 ```
 
-No compartas ni subas la clave privada (`id_ed25519`) al repositorio. El puerto SSH está publicado en el host; úsalo solo en un entorno confiable y protegido por el firewall.
+No compartas ni subas la clave privada (`id_ed25519`) al repositorio. Compose
+publica el puerto SSH `2222` en todas las interfaces del host; limita el
+acceso con el firewall y úsalo únicamente en una red confiable.
 
 ## Capturar tráfico con tcpdump
 
 En una ventana de PowerShell, inicia la captura dentro del bastión:
 
 ```powershell
-docker compose -f compose\docker-compose.yml exec -T bastion tcpdump -ni any -c 6
+docker compose -f compose\docker-compose.yml exec -T bastion sh -c 'tcpdump -nn -i eth0 -c 10 -tttt host 192.168.10.2 and tcp port 80 2>&1'
 ```
 
 En otra ventana, genera tráfico HTTP:
@@ -328,7 +350,9 @@ En otra ventana, genera tráfico HTTP:
 docker compose -f compose\docker-compose.yml exec -T bastion curl -sS --max-time 5 http://192.168.10.2/health
 ```
 
-La captura termina automáticamente después de registrar seis paquetes.
+La captura termina automáticamente después de registrar diez paquetes. La
+captura guardada durante la validación está en
+[`docs/evidencias/tcpdump-balanceador.txt`](evidencias/tcpdump-balanceador.txt).
 
 ## Pausar y reanudar los servicios
 

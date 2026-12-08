@@ -33,9 +33,11 @@ import {
   getCurrentUser,
   getDishes,
   getMyOrders,
+  getStaffOrders,
   isSessionExpiredEvent,
   login,
   register,
+  updateStaffOrderStatus,
   updateAdminOrder,
   updatePhone,
 } from "./api";
@@ -49,7 +51,7 @@ import type {
 } from "./types";
 import { MAX_ORDER_ITEMS, ORDER_STATUSES } from "./types";
 
-type Page = "menu" | "orders" | "profile" | "admin";
+type Page = "menu" | "orders" | "profile" | "admin" | "staff";
 type Cart = Record<number, number>;
 
 const money = new Intl.NumberFormat("es-PA", {
@@ -82,8 +84,52 @@ function errorText(error: unknown): string {
   return error.message;
 }
 
-function statusLabel(status: OrderStatus): string {
-  return status.replace(/_/g, " ");
+function statusLabel(status: OrderStatus, type?: OrderType): string {
+  const labels: Record<OrderStatus, string> = {
+    pendiente: "Pedido recibido",
+    en_cocina: "En cocina",
+    listo: type === "pickup" ? "Listo para retirar" : "Listo para reparto",
+    llegando_a_recoger: "Repartidor va a recogerlo",
+    pedido_recogido: "Pedido recogido",
+    en_camino: "En camino a tu dirección",
+    en_destino: "Repartidor en tu ubicación",
+    entregado: type === "pickup" ? "Retirado" : "Entregado",
+    cancelado: "Cancelado",
+  };
+  return labels[status];
+}
+
+function nextStaffStatus(role: User["rol"], order: Order): OrderStatus | null {
+  if (role === "cocina") {
+    if (order.estado === "pendiente") return "en_cocina";
+    if (order.estado === "en_cocina") return "listo";
+    if (order.tipo_pedido === "pickup" && order.estado === "listo") {
+      return "entregado";
+    }
+    return null;
+  }
+  if (role === "repartidor") {
+    const next: Partial<Record<OrderStatus, OrderStatus>> = {
+      listo: "llegando_a_recoger",
+      llegando_a_recoger: "pedido_recogido",
+      pedido_recogido: "en_camino",
+      en_camino: "en_destino",
+      en_destino: "entregado",
+    };
+    return next[order.estado] ?? null;
+  }
+  return null;
+}
+
+function elapsedLabel(startedAt: string, now: number): string {
+  const elapsedMinutes = Math.max(
+    0,
+    Math.floor((now - new Date(startedAt).getTime()) / 60_000),
+  );
+  if (elapsedMinutes < 60) return `${elapsedMinutes} min en esta etapa`;
+  const hours = Math.floor(elapsedMinutes / 60);
+  const minutes = elapsedMinutes % 60;
+  return `${hours} h ${minutes} min en esta etapa`;
 }
 
 function App() {
@@ -100,6 +146,8 @@ function App() {
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
+  const [staffOrders, setStaffOrders] = useState<Order[]>([]);
+  const [staffLoading, setStaffLoading] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [adminCreateOpen, setAdminCreateOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -140,6 +188,21 @@ function App() {
       })
       .finally(() => setMenuLoading(false));
   }, []);
+
+  useEffect(() => {
+    if (!user || (page !== "orders" && page !== "staff")) return;
+    const refresh = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      const request = page === "orders" ? getMyOrders() : getStaffOrders();
+      void request
+        .then((updatedOrders) => {
+          if (page === "orders") setOrders(updatedOrders);
+          else setStaffOrders(updatedOrders);
+        })
+        .catch((error: unknown) => setNotice(errorText(error)));
+    }, 15_000);
+    return () => window.clearInterval(refresh);
+  }, [page, user?.id]);
 
   const categories = useMemo(
     () => ["Todos", ...new Set(dishes.map((dish) => dish.categoria))],
@@ -212,6 +275,21 @@ function App() {
     setNotice("");
     if (nextPage === "orders") await loadOrders();
     if (nextPage === "profile" && !user) setAuthOpen(true);
+    if (nextPage === "staff") {
+      if (user?.rol !== "cocina" && user?.rol !== "repartidor") {
+        setNotice("Esta sección es exclusiva para el equipo operativo.");
+        setPage("menu");
+        return;
+      }
+      setStaffLoading(true);
+      try {
+        setStaffOrders(await getStaffOrders());
+      } catch (error) {
+        showNotice(errorText(error));
+      } finally {
+        setStaffLoading(false);
+      }
+    }
     if (nextPage === "admin") {
       if (user?.rol !== "admin") {
         setNotice("Esta sección es exclusiva para administradores.");
@@ -261,6 +339,7 @@ function App() {
     clearToken();
     setUser(null);
     setSelectedOrder(null);
+    setStaffOrders([]);
     setPage("menu");
     showNotice("Cerraste sesión correctamente.");
   }
@@ -306,6 +385,16 @@ function App() {
 
   async function refreshAdminOrders() {
     setAdminOrders(await getAdminOrders());
+  }
+
+  async function advanceStaffOrder(id: number, status: OrderStatus) {
+    try {
+      await updateStaffOrderStatus(id, status);
+      setStaffOrders(await getStaffOrders());
+      showNotice(`El pedido #${id} pasó a «${statusLabel(status)}».`);
+    } catch (error) {
+      showNotice(errorText(error));
+    }
   }
 
   async function createAdminOrderFromForm(input: AdminOrderCreateInput) {
@@ -367,6 +456,7 @@ function App() {
         <nav className="main-nav" aria-label="Navegación principal">
           <button className={page === "menu" ? "nav-link active" : "nav-link"} onClick={() => void openPage("menu")}>Menú</button>
           {user && <button className={page === "orders" ? "nav-link active" : "nav-link"} onClick={() => void openPage("orders")}>Mis pedidos</button>}
+          {(user?.rol === "cocina" || user?.rol === "repartidor") && <button className={page === "staff" ? "nav-link active" : "nav-link"} onClick={() => void openPage("staff")}>{user.rol === "cocina" ? "Cocina" : "Repartos"}</button>}
           {user?.rol === "admin" && <button className={page === "admin" ? "nav-link active" : "nav-link"} onClick={() => void openPage("admin")}>Administración</button>}
         </nav>
         <div className="header-actions">
@@ -374,7 +464,7 @@ function App() {
             <button className="account-button" onClick={() => void openPage("profile")}>
               <CircleUserRound size={18} />
               <span>{user.nombre.split(" ")[0]}</span>
-              {user.rol === "admin" && <span className="role-pill">Admin</span>}
+              {user.rol !== "user" && <span className="role-pill">{user.rol === "admin" ? "Admin" : user.rol === "cocina" ? "Cocina" : "Reparto"}</span>}
             </button>
           ) : (
             <button className="login-link" onClick={() => { setRegisterMode(false); setAuthOpen(true); }}>
@@ -465,6 +555,7 @@ function App() {
           </>
         )}
         {page === "orders" && <CustomerOrders orders={orders} loading={ordersLoading} onReload={() => void loadOrders()} onMenu={() => void openPage("menu")} />}
+        {page === "staff" && user && (user.rol === "cocina" || user.rol === "repartidor") && <StaffPanel user={user} orders={staffOrders} loading={staffLoading} onRefresh={() => void getStaffOrders().then(setStaffOrders).catch((error: unknown) => showNotice(errorText(error)))} onAdvance={advanceStaffOrder} />}
         {page === "profile" && user && <Profile user={user} onUpdated={setUser} onNotice={showNotice} />}
         {page === "admin" && user?.rol === "admin" && (
           <AdminPanel orders={adminOrders} loading={adminLoading} selected={selectedOrder} dishes={dishes}
@@ -606,8 +697,8 @@ function AuthDialog({
         <h2 id="auth-title">{registerMode ? "Crea tu cuenta" : "Inicia sesión"}</h2>
         <p>{registerMode ? "Regístrate para hacer pedidos y seguirlos fácilmente." : "Entra a tu cuenta y sigue disfrutando de Casa Oliva."}</p>
         <form onSubmit={(event) => void submit(event)} className="auth-form">
-          {registerMode && <label className="field-label">Nombre completo<input value={nombre} onChange={(event) => setNombre(event.target.value)} minLength={1} maxLength={120} autoComplete="name" required /></label>}
-          <label className="field-label">Correo electrónico<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} maxLength={254} autoComplete="email" required /></label>
+          {registerMode && <label className="field-label">Nombre completo<input value={nombre} onChange={(event) => setNombre(event.target.value)} minLength={1} maxLength={120} autoComplete="name" placeholder="María González" required /></label>}
+          <label className="field-label">Correo electrónico<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} maxLength={254} autoComplete="email" placeholder="maria.gonzalez@example.com" required /></label>
           {registerMode && <label className="field-label">Teléfono <span className="field-hint">Formato 6000-0000</span><input value={telefono} onChange={(event) => setTelefono(event.target.value)} pattern="[0-9]{4}-[0-9]{4}" title="Usa el formato 6000-0000" placeholder="6000-0000" autoComplete="tel" required /></label>}
           <label className="field-label">Contraseña<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={registerMode ? 12 : 1} maxLength={128} autoComplete={registerMode ? "new-password" : "current-password"} required /></label>
           {registerMode && <small className="password-note">Usa al menos 12 caracteres. Las cuentas nuevas tienen rol de cliente.</small>}
@@ -638,11 +729,131 @@ function CustomerOrders({
       {loading ? <div className="loading-panel">Cargando tus pedidos...</div> : orders.length ? (
         <div className="orders-list">{orders.map((order) => <article className="order-card" key={order.id}>
           <button className="order-summary" onClick={() => setExpanded(expanded === order.id ? null : order.id)} aria-expanded={expanded === order.id}>
-            <span className="order-number">#{order.id}</span><span className={`status-pill status-${order.estado}`}>{statusLabel(order.estado)}</span><span className="order-kind">{order.tipo_pedido === "delivery" ? <Truck size={15} /> : <ShoppingBag size={15} />}{order.tipo_pedido === "delivery" ? "Delivery" : "Recoger"}</span><b className="order-total">{money.format(price(order.total))}</b><ChevronDown className={expanded === order.id ? "chevron rotated" : "chevron"} size={18} />
+            <span className="order-number">#{order.id}</span><span className={`status-pill status-${order.estado}`}>{statusLabel(order.estado, order.tipo_pedido)}</span><span className="order-kind">{order.tipo_pedido === "delivery" ? <Truck size={15} /> : <ShoppingBag size={15} />}{order.tipo_pedido === "delivery" ? "Delivery" : "Recoger"}</span><b className="order-total">{money.format(price(order.total))}</b><ChevronDown className={expanded === order.id ? "chevron rotated" : "chevron"} size={18} />
           </button>
+          <OrderTimeline order={order} />
           {expanded === order.id && <div className="order-details"><div className="order-detail-lines">{order.items.map((item, index) => <div key={`${item.plato_id ?? item.nombre_plato}-${index}`}><span>{item.cantidad} × {item.nombre_plato}</span><b>{money.format(price(item.subtotal))}</b></div>)}</div>{order.direccion_entrega && <p className="order-address"><MapPin size={15} />{order.direccion_entrega}</p>}<p className="order-contact">{order.cliente_nombre} · {order.cliente_telefono}</p></div>}
         </article>)}</div>
       ) : <div className="empty-state panel-empty"><span className="empty-bag"><ShoppingBag size={29} /></span><h3>Tu próxima comida favorita te espera</h3><p>Todavía no tienes pedidos. Explora el menú y arma algo rico.</p><button className="button button-dark" onClick={onMenu}>Ir al menú <ArrowRight size={16} /></button></div>}
+    </section>
+  );
+}
+
+function OrderTimeline({ order }: { order: Order }) {
+  const [now, setNow] = useState(Date.now());
+  const steps: OrderStatus[] = order.tipo_pedido === "delivery"
+    ? ["pendiente", "en_cocina", "listo", "llegando_a_recoger", "pedido_recogido", "en_camino", "en_destino", "entregado"]
+    : ["pendiente", "en_cocina", "listo", "entregado"];
+  const currentIndex = steps.indexOf(order.estado);
+  const currentEvent = [...order.historial].reverse().find((event) => event.estado === order.estado);
+
+  useEffect(() => {
+    if (order.estado === "entregado" || order.estado === "cancelado") return;
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [order.estado]);
+
+  if (order.estado === "cancelado") {
+    return <div className="timeline-cancelled">Este pedido fue cancelado.</div>;
+  }
+
+  return (
+    <div className="order-timeline" aria-label={`Seguimiento del pedido ${order.id}`}>
+      <div className="timeline-heading">
+        <span><Clock3 size={14} /> {statusLabel(order.estado, order.tipo_pedido)}</span>
+        <small>{elapsedLabel(currentEvent?.cambiado_en ?? order.creado_en, now)}</small>
+      </div>
+      <ol>
+        {steps.map((step, index) => {
+          const event = order.historial.find((entry) => entry.estado === step);
+          const isCurrent = step === order.estado;
+          const isComplete = currentIndex >= 0 && index < currentIndex;
+          return (
+            <li className={isCurrent ? "timeline-step current" : isComplete ? "timeline-step complete" : "timeline-step"} key={step}>
+              <span className="timeline-marker" aria-hidden="true">{isComplete ? <Check size={11} /> : null}</span>
+              <span className="timeline-step-copy">
+                <b>{statusLabel(step, order.tipo_pedido)}</b>
+                {event && <small>{new Date(event.cambiado_en).toLocaleString("es-PA", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</small>}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+function StaffPanel({
+  user,
+  orders,
+  loading,
+  onRefresh,
+  onAdvance,
+}: {
+  user: User;
+  orders: Order[];
+  loading: boolean;
+  onRefresh: () => void;
+  onAdvance: (id: number, status: OrderStatus) => Promise<void>;
+}) {
+  const [workingOn, setWorkingOn] = useState<number | null>(null);
+  const isKitchen = user.rol === "cocina";
+
+  async function advance(order: Order, next: OrderStatus) {
+    setWorkingOn(order.id);
+    try {
+      await onAdvance(order.id, next);
+    } finally {
+      setWorkingOn(null);
+    }
+  }
+
+  return (
+    <section className="content-page staff-page">
+      <div className="staff-banner">
+        <span className="staff-banner-icon">{isKitchen ? <ChefHat size={25} /> : <Truck size={25} />}</span>
+        <div>
+          <span className="eyebrow">{isKitchen ? "EQUIPO DE COCINA" : "EQUIPO DE REPARTO"}</span>
+          <h1>{isKitchen ? "La cocina en marcha" : "Tus entregas"}</h1>
+          <p>{isKitchen ? "Prepara los pedidos en orden y marca cada avance." : "Sigue cada pedido desde la recogida hasta la puerta."}</p>
+        </div>
+        <button className="button button-light" onClick={onRefresh}><Clock3 size={16} /> Actualizar</button>
+      </div>
+      <div className="staff-board-heading">
+        <div><span className="eyebrow eyebrow-dark">PEDIDOS ACTIVOS</span><h2>{orders.length} {orders.length === 1 ? "pedido" : "pedidos"} en tu lista</h2></div>
+        <span className="live-indicator"><i /> Se actualiza automáticamente</span>
+      </div>
+      {loading ? <div className="loading-panel">Cargando pedidos...</div> : orders.length ? (
+        <div className="staff-order-grid">
+          {orders.map((order) => {
+            const next = nextStaffStatus(user.rol, order);
+            return (
+              <article className="staff-order-card" key={order.id}>
+                <div className="staff-card-top">
+                  <span className="order-number">PEDIDO #{order.id}</span>
+                  <span className={`status-pill status-${order.estado}`}>{statusLabel(order.estado, order.tipo_pedido)}</span>
+                </div>
+                <div className="staff-order-meta">
+                  <span>{order.tipo_pedido === "delivery" ? <Truck size={14} /> : <ShoppingBag size={14} />}{order.tipo_pedido === "delivery" ? "Delivery" : "Recoger en local"}</span>
+                  <span><Clock3 size={14} />{new Date(order.creado_en).toLocaleTimeString("es-PA", { hour: "2-digit", minute: "2-digit" })}</span>
+                </div>
+                <div className="staff-order-items">
+                  {order.items.map((item, index) => <div key={`${item.plato_id ?? item.nombre_plato}-${index}`}><span><b>{item.cantidad}×</b> {item.nombre_plato}</span><small>{money.format(price(item.subtotal))}</small></div>)}
+                </div>
+                {user.rol === "repartidor" && <div className="courier-destination"><MapPin size={16} /><span><b>Dirección de entrega</b><small>{order.direccion_entrega}</small><small>{order.cliente_nombre} · {order.cliente_telefono}</small></span></div>}
+                <div className="staff-card-footer">
+                  <b>Total {money.format(price(order.total))}</b>
+                  {next && <button className="button button-dark" disabled={workingOn === order.id} onClick={() => void advance(order, next)}>
+                    {workingOn === order.id ? "Guardando..." : `Marcar: ${statusLabel(next, order.tipo_pedido)}`} <ArrowRight size={15} />
+                  </button>}
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="empty-state panel-empty staff-empty"><PackageCheck size={32} /><h3>{isKitchen ? "La cocina está al día" : "No tienes entregas pendientes"}</h3><p>Los pedidos nuevos aparecerán aquí automáticamente.</p></div>
+      )}
     </section>
   );
 }
@@ -671,7 +882,7 @@ function Profile({ user, onUpdated, onNotice }: { user: User; onUpdated: (user: 
   return (
     <section className="content-page profile-page">
       <div className="page-title-row"><div><span className="eyebrow eyebrow-dark">TU CUENTA</span><h1>Mi perfil</h1><p>Mantén tus datos al día para que todo llegue bien.</p></div></div>
-      <div className="profile-card"><div className="profile-avatar"><CircleUserRound size={35} /></div><div className="profile-main"><span className="eyebrow eyebrow-dark">DATOS DE LA CUENTA</span><h2>{user.nombre}</h2><p>{user.email}</p><span className="role-detail">{user.rol === "admin" ? <ShieldCheck size={15} /> : <CircleUserRound size={15} />}{user.rol === "admin" ? "Administrador" : "Cliente"}</span></div></div>
+      <div className="profile-card"><div className="profile-avatar"><CircleUserRound size={35} /></div><div className="profile-main"><span className="eyebrow eyebrow-dark">DATOS DE LA CUENTA</span><h2>{user.nombre}</h2><p>{user.email}</p><span className="role-detail">{user.rol === "admin" ? <ShieldCheck size={15} /> : user.rol === "cocina" ? <ChefHat size={15} /> : user.rol === "repartidor" ? <Truck size={15} /> : <CircleUserRound size={15} />}{user.rol === "admin" ? "Administrador" : user.rol === "cocina" ? "Equipo de cocina" : user.rol === "repartidor" ? "Equipo de reparto" : "Cliente"}</span></div></div>
       <form className="profile-form" onSubmit={(event) => void submit(event)}><h3>Teléfono de contacto</h3><p>Lo usamos para asociar tus pedidos a tu cuenta.</p><label className="field-label">Teléfono <span className="field-hint">Formato requerido: 0000-0000</span><input value={telefono} onChange={(event) => setTelefono(event.target.value)} pattern="[0-9]{4}-[0-9]{4}" placeholder="6000-0000" required /></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="button button-dark" disabled={loading}>{loading ? "Guardando..." : "Guardar teléfono"} <Check size={16} /></button></form>
     </section>
   );
@@ -704,7 +915,7 @@ function AdminPanel({
     <section className="content-page admin-page">
       {selected ? <AdminOrderDetails order={selected} dishes={dishes} onBack={onBack} onSave={onSave} onDelete={onDelete} /> : <>
         <div className="page-title-row"><div><span className="eyebrow eyebrow-dark">PANEL DE CONTROL</span><h1>Gestión de pedidos</h1><p>Revisa y actualiza los pedidos del restaurante.</p></div><div className="admin-actions"><button className="button button-outline" onClick={onRefresh}><Clock3 size={16} /> Actualizar</button><button className="button button-dark" onClick={onCreate}><Plus size={17} /> Crear pedido</button></div></div>
-        {loading ? <div className="loading-panel">Cargando pedidos...</div> : orders.length ? <div className="admin-order-list">{orders.map((order) => <button className="admin-order-row" key={order.id} onClick={() => onSelect(order.id)}><span className="order-number">#{order.id}</span><span className="admin-customer"><b>{order.cliente_nombre}</b><small>{order.items.length} {order.items.length === 1 ? "plato" : "platos"} · {order.tipo_pedido === "delivery" ? "Delivery" : "Recoger"}</small></span><span className={`status-pill status-${order.estado}`}>{statusLabel(order.estado)}</span><b className="order-total">{money.format(price(order.total))}</b><ArrowRight size={17} /></button>)}</div> : <div className="empty-state panel-empty"><PackageCheck size={30} /><h3>No hay pedidos todavía</h3><p>Cuando se registren pedidos, aparecerán aquí.</p></div>}
+        {loading ? <div className="loading-panel">Cargando pedidos...</div> : orders.length ? <div className="admin-order-list">{orders.map((order) => <button className="admin-order-row" key={order.id} onClick={() => onSelect(order.id)}><span className="order-number">#{order.id}</span><span className="admin-customer"><b>{order.cliente_nombre}</b><small>{order.items.length} {order.items.length === 1 ? "plato" : "platos"} · {order.tipo_pedido === "delivery" ? "Delivery" : "Recoger"}</small></span><span className={`status-pill status-${order.estado}`}>{statusLabel(order.estado, order.tipo_pedido)}</span><b className="order-total">{money.format(price(order.total))}</b><ArrowRight size={17} /></button>)}</div> : <div className="empty-state panel-empty"><PackageCheck size={30} /><h3>No hay pedidos todavía</h3><p>Cuando se registren pedidos, aparecerán aquí.</p></div>}
       </>}
     </section>
   );
@@ -774,7 +985,7 @@ function AdminOrderDetails({
           <label className="field-label">Nombre del cliente<input value={nombre} onChange={(event) => setNombre(event.target.value)} maxLength={120} required /></label>
           <label className="field-label">Teléfono<input value={telefono} onChange={(event) => setTelefono(event.target.value)} pattern="[0-9]{4}-[0-9]{4}" required /></label>
           <label className="field-label">Tipo de pedido<select value={type} onChange={(event) => setType(event.target.value as OrderType)}><option value="delivery">Delivery</option><option value="pickup">Recoger</option></select></label>
-          <label className="field-label">Estado<select value={status} onChange={(event) => setStatus(event.target.value as OrderStatus)}>{ORDER_STATUSES.map((item) => <option value={item} key={item}>{statusLabel(item)}</option>)}</select></label>
+          <label className="field-label">Estado<select value={status} onChange={(event) => setStatus(event.target.value as OrderStatus)}>{ORDER_STATUSES.map((item) => <option value={item} key={item}>{statusLabel(item, type)}</option>)}</select></label>
         </div>
         {type === "delivery" && <label className="field-label">Dirección de entrega<input value={address} onChange={(event) => setAddress(event.target.value)} maxLength={255} required /></label>}
         <div className="admin-items-edit"><div className="admin-items-heading"><div><h3>Platos del pedido</h3><p>Al editar la lista, se reemplazan los platos actuales.</p></div><b>Total actual: {money.format(price(order.total))}</b></div>

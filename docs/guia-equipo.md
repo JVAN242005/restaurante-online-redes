@@ -35,9 +35,9 @@ Durante esta etapa se trabajó principalmente en Cisco Packet Tracer.
 
 ---
 
-## Servicios definidos
+## Componentes principales
 
-Se decidió separar la aplicación en tres servicios principales:
+La aplicación tiene tres componentes funcionales principales:
 
 ### Frontend
 
@@ -122,10 +122,12 @@ Permite conectar contenedores entre sí de forma similar a como se conectan equi
 
 ## Frontend
 
-Servicio: Nginx con dos réplicas sin IP fija en `frontend_net`.
+Servicio: React/Vite compilado como archivos estáticos y servido por Nginx, con
+dos réplicas sin IP fija en `frontend_net`.
 
-Función: servir la interfaz que integrará el compañero. Por ahora muestra la
-página predeterminada de Nginx.
+Función: permitir consultar el menú, registrarse, iniciar sesión y realizar
+pedidos. Los clientes también pueden consultar la línea de tiempo de cada
+pedido.
 
 ## Balanceador
 
@@ -143,7 +145,8 @@ Servicio: FastAPI sobre Python 3.11, dos réplicas sin IP fija en
 
 Función: API para autenticación, menú y pedidos. El menú usa Redis como caché
 de 60 segundos; si Redis no responde, la API consulta MySQL. Swagger se abre
-por el balanceador en `http://127.0.0.1:8080/docs`.
+por el balanceador en `http://127.0.0.1:8080/docs`. Los roles de cliente,
+administrador, cocina y reparto tienen permisos separados.
 
 ---
 
@@ -157,11 +160,14 @@ Base: `restaurante`
 
 Esquema inicial: `db/001_init.sql`
 
-Tablas: `categorias`, `platos`, `usuarios`, `pedidos` y `detalle_pedido`.
+Tablas principales: `categorias`, `platos`, `usuarios`, `pedidos`,
+`detalle_pedido` e `pedido_estado_historial`.
 
-El esquema incluye cinco platos de ejemplo. Las cuentas guardan contraseñas cifradas con hash y roles `user` o `admin`; cada pedido nuevo se vincula a su cuenta. La API se conecta a MySQL por la red interna `db_net` usando el usuario
-limitado `restaurante_app`; el puerto del host está enlazado solo a
-`127.0.0.1` para Workbench.
+El esquema incluye platos de ejemplo. Las contraseñas se guardan como hashes;
+cada pedido nuevo se vincula a la cuenta que lo creó. La API se conecta a MySQL por la red interna `db_net` con el usuario limitado
+`restaurante_app`. Compose también publica MySQL en `127.0.0.1:3306` para
+acceso desde el mismo host. Workbench puede usar el túnel SSH por el bastión,
+en el puerto local `3307`.
 
 ## Redis
 
@@ -336,62 +342,35 @@ y respuestas:
 
 HTTP 200 OK
 
-entre el bastión y el balanceador.
+entre el bastión y el balanceador. La captura de la petición a `/health` está
+en [`docs/evidencias/tcpdump-balanceador.txt`](evidencias/tcpdump-balanceador.txt).
 
 Esto demuestra que los servicios pueden comunicarse correctamente.
 
 ---
 
-# Estado Actual
+# Estado actual del proyecto
 
 ## Completado
 
- Diseño de red
+- Diseño y segmentación VLSM documentados.
+- Redes Docker separadas para frontend, backend, datos y administración.
+- Frontend React/Vite servido por Nginx y distribuido en dos réplicas.
+- API FastAPI con autenticación, validación de pedidos y dos réplicas.
+- MySQL persistente, menú, usuarios, pedidos e historial de estados.
+- Perfiles de cliente, administrador, cocina y reparto con permisos separados.
+- Seguimiento del pedido por etapas, actualización automática y paneles
+  operativos para cocina y repartidores.
+- DNS interno, acceso SSH por llaves mediante bastión y captura con tcpdump.
+- Balanceador Nginx, Redis para el menú y secretos locales para credenciales.
+- Pruebas de integración del flujo de cocina, delivery y retiro.
+- Guías de API, despliegue e infraestructura.
 
- Segmentación VLSM
+## Pendiente para la entrega académica
 
- Docker Networks
-
- Contenedor Frontend Nginx (interfaz pendiente)
-
- API backend con FastAPI
-
- MySQL
-
- Esquema, menú, cuentas de prueba y pedidos en MySQL
-
- Registro/login, roles y permisos de usuario/admin
-
- Pruebas de integración de pedidos y permisos
-
- DNS interno
-
- SSH por llaves
-
- Servidor bastión
-
- Monitoreo con tcpdump
-
- Balanceador con dos réplicas frontend y dos réplicas API
-
- Redis como caché temporal del menú
-
- Credenciales de MySQL y JWT montadas desde secretos locales
-
----
-
-# Próximos Pasos
-
-Proyecto Final:
-
-- Crear la interfaz del restaurante y conectarla a la API.
-- Completar la aplicación de pedidos, cocina y entrega.
-- Capturar evidencia de réplicas, balanceo, DNS, SSH y tcpdump para la presentación.
-- Verificar que la documentación de direccionamiento coincida con el diseño aprobado del Avance 1.
-- Manual de despliegue
-- Documentación final
-- Presentación
-- Demo funcional
+- Revisar que direccionamiento y diagramas coincidan con el diseño aprobado
+  del Avance 1.
+- Preparar la presentación y ensayar la demostración del flujo completo.
 
 ---
 
@@ -401,7 +380,7 @@ Antes de modificar cualquier componente:
 
 1. Revisar este documento.
 2. Leer el README del proyecto.
-3. Revisar docker\-compose.yml.
+3. Revisar `compose/docker-compose.yml`.
 4. Realizar commits descriptivos.
 5. Mantener la documentación actualizada.
 
