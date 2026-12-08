@@ -2,7 +2,7 @@
 
 Esta guía levanta la infraestructura Docker del proyecto desde Windows PowerShell. Los comandos deben ejecutarse desde la carpeta raíz del repositorio. En Linux, usa `/` en las rutas en lugar de `\`.
 
-> El backend ejecuta FastAPI y se conecta a MySQL. El frontend Nginx todavía muestra su página predeterminada; la interfaz visual del restaurante aún está pendiente.
+> El backend ejecuta FastAPI y se conecta a MySQL. El frontend React se construye como archivos estáticos y se sirve con Nginx; el balanceador conserva las rutas `/` para frontend y `/api/` para FastAPI.
 
 ## Requisitos
 
@@ -47,6 +47,8 @@ El archivo Compose está en `compose/`, así que hay que indicar su ruta al ejec
 ```powershell
 docker compose -f compose\docker-compose.yml up -d --build --scale frontend=2 --scale backend=2
 ```
+
+El servicio `frontend` usa `frontend\Dockerfile`: una etapa Node instala las dependencias con `npm ci` y compila Vite, y Nginx sirve el resultado estático. La configuración de Nginx devuelve `index.html` para las rutas de la SPA. No hace falta publicar puertos adicionales ni cambiar el balanceador.
 
 Revisar el estado y los logs:
 
@@ -147,11 +149,31 @@ La conexión es local: `127.0.0.1` no permite conectarse a MySQL desde otra
 computadora de la red. Si Workbench no conecta, confirma primero que el
 servicio `mysql` esté saludable con `docker compose -f compose\docker-compose.yml ps`.
 
+## Construir y probar el frontend
+
+Para validar el frontend sin Docker, desde la raíz del repositorio ejecuta:
+
+```powershell
+Set-Location frontend
+npm ci
+npm run typecheck
+npm run build
+```
+
+Para desarrollar con Vite, deja el stack de Docker activo para que la API esté disponible y ejecuta `npm run dev` dentro de `frontend`. Abre `http://localhost:5173`; Vite reenvía `/api` al balanceador local `http://127.0.0.1:8080`. Para probar la imagen de producción, desde la raíz usa:
+
+```powershell
+docker compose -f compose\docker-compose.yml build frontend
+docker compose -f compose\docker-compose.yml up -d --scale frontend=2 --scale backend=2
+```
+
+La aplicación final queda disponible en `http://127.0.0.1:8080`; el mismo origen sirve la SPA y reenvía las peticiones `/api/` al backend.
+
 ## Probar la API
 
 Con el stack iniciado, abre `http://127.0.0.1:8080/docs` para probar los
-endpoints desde Swagger a través del balanceador. El futuro frontend puede
-consumir rutas relativas como `/api/platos` desde ese mismo origen.
+endpoints desde Swagger a través del balanceador. El frontend consume rutas
+relativas como `/api/platos` desde ese mismo origen.
 
 Para comprobar qué réplica respondió:
 
