@@ -98,6 +98,8 @@ mínima del enunciado; no se incluye un panel Netdata/Prometheus en esta etapa.
 
 ## Alcance actual
 
-El frontend Nginx es una base temporal hasta que el compañero integre la
-interfaz visual. Los endpoints de API y las réplicas pueden probarse antes de
-esa integración.
+El frontend React/Vite se compila a archivos estáticos dentro de una imagen
+multi-stage y Nginx sirve el resultado con fallback para las rutas de la SPA.
+El servicio conserva sus dos réplicas en `frontend_net`. El navegador se
+conecta al mismo balanceador para la interfaz y para los endpoints `/api/`;
+no se exponen puertos directos adicionales.
