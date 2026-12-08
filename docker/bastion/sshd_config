@@ -1,0 +1,13 @@
+Port 22
+PermitRootLogin prohibit-password
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+AuthorizedKeysFile .ssh/authorized_keys
+AllowUsers root
+X11Forwarding no
+AllowTcpForwarding yes
+PermitTunnel no
+ClientAliveInterval 300
+ClientAliveCountMax 2
